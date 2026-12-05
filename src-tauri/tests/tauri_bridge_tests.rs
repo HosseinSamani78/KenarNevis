@@ -1,16 +1,17 @@
-use kenar_nevis_lib::configure_builder;
 use kenar_nevis_lib::font::{
     FontFallbackResponse, FontInfo, FontStyle, MeasureTextResponse, ShapeTextResponse,
     TextDirection, TextScript,
 };
 use kenar_nevis_lib::models::ipc::*;
 use kenar_nevis_lib::models::localization::{CalendarSystem, Locale, NumeralSystem};
+use kenar_nevis_lib::{
+    DATA_DIR_ENV_VAR, apply_data_dir_override, configure_builder, resolve_data_dir_override,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::test::{INVOKE_KEY, MockRuntime, mock_builder, mock_context, noop_assets};
-use tauri::utils::config::AppDirectoriesOverride;
 use tauri::{App, Listener, Manager, WebviewWindow, WebviewWindowBuilder};
 use uuid::Uuid;
 
@@ -38,11 +39,10 @@ struct TestBridge {
 }
 
 impl TestBridge {
-    fn new(data_dir: &Path) -> Self {
-        let mut context = mock_context(noop_assets());
+    fn from_override(data_dir: Option<PathBuf>) -> Self {
+        let mut context: tauri::Context<MockRuntime> = mock_context(noop_assets());
         context.config_mut().identifier = "com.hsforhermes.kenarnevis.test".into();
-        context.config_mut().app.app_directories_override =
-            Some(AppDirectoriesOverride::Root(data_dir.to_path_buf()));
+        apply_data_dir_override(&mut context, data_dir);
 
         let mut app = configure_builder(mock_builder())
             .build(context)
@@ -54,6 +54,10 @@ impl TestBridge {
             .expect("build headless mock webview");
 
         Self { app, webview }
+    }
+
+    fn new(data_dir: &Path) -> Self {
+        Self::from_override(Some(data_dir.to_path_buf()))
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -1320,4 +1324,173 @@ fn test_file_io_rejects_relative_traversal_and_outside_paths() {
             .unwrap_err();
         assert!(err.contains("outside the app data directory"));
     }
+}
+
+// ===== Isolated Runtime Data Directory Seam =====
+
+#[test]
+fn test_runtime_data_dir_override_preserves_default_when_unset() {
+    let cwd = PathBuf::from("/tmp/kenar-cwd");
+    assert_eq!(DATA_DIR_ENV_VAR, "KENAR_NEVIS_DATA_DIR");
+    assert_eq!(
+        resolve_data_dir_override::<[&str; 0], &str>([], None, Some(&cwd)).unwrap(),
+        None,
+        "unset CLI and env must preserve default OS directory resolution"
+    );
+    assert_eq!(
+        resolve_data_dir_override::<[&str; 0], &str>([], Some("   "), Some(&cwd)).unwrap(),
+        None,
+        "whitespace-only env var must not override default OS directory resolution"
+    );
+
+    let mut default_ctx: tauri::Context<MockRuntime> = mock_context(noop_assets());
+    apply_data_dir_override(&mut default_ctx, None);
+    assert!(
+        default_ctx.config().app.app_directories_override.is_none(),
+        "apply_data_dir_override(None) must leave OS directory resolution intact"
+    );
+}
+
+#[test]
+fn test_runtime_data_dir_override_resolves_env_relative_paths() {
+    let cwd = PathBuf::from("/tmp/kenar-cwd");
+    assert_eq!(
+        resolve_data_dir_override::<[&str; 0], &str>([], Some("isolated-env"), Some(&cwd)).unwrap(),
+        Some(cwd.join("isolated-env")),
+        "relative KENAR_NEVIS_DATA_DIR path must resolve against cwd"
+    );
+}
+
+#[test]
+fn test_runtime_data_dir_override_prefers_cli_flag_over_env() {
+    let cwd = PathBuf::from("/tmp/kenar-cwd");
+    assert_eq!(
+        resolve_data_dir_override(
+            ["--flag", "--data-dir", "/tmp/cli-space"],
+            Some("/tmp/env-dir"),
+            Some(&cwd),
+        )
+        .unwrap(),
+        Some(PathBuf::from("/tmp/cli-space")),
+        "`--data-dir <path>` must take precedence over env var"
+    );
+    assert_eq!(
+        resolve_data_dir_override(
+            ["--data-dir=relative-cli"],
+            Some("/tmp/env-dir"),
+            Some(&cwd),
+        )
+        .unwrap(),
+        Some(cwd.join("relative-cli")),
+        "`--data-dir=<path>` must take precedence over env var and anchor to cwd"
+    );
+}
+
+#[test]
+fn test_runtime_data_dir_override_rejects_missing_cli_value() {
+    let cwd = PathBuf::from("/tmp/kenar-cwd");
+    assert!(
+        resolve_data_dir_override(["--data-dir"], None, Some(&cwd)).is_err(),
+        "trailing `--data-dir` without a path must return an error"
+    );
+    assert!(
+        resolve_data_dir_override(["--data-dir="], None, Some(&cwd)).is_err(),
+        "`--data-dir=` with an empty path must return an error"
+    );
+}
+
+#[test]
+fn test_runtime_data_dir_override_isolates_persistence_and_relaunch_hydration() {
+    let dir = TempDirGuard::new("kenar-runtime-override");
+    let dir_str = dir.path.to_string_lossy().to_string();
+
+    let resolved = resolve_data_dir_override(["--data-dir", &dir_str], None, None)
+        .expect("override resolution succeeds");
+    assert_eq!(resolved, Some(dir.path.clone()));
+
+    let note_id = {
+        let bridge = TestBridge::from_override(resolved);
+
+        let note = create_test_note(&bridge, "Isolated Note", "# سلام\n\nContent");
+        let coords = GridCoordinates::new(1, 1, 2, 4);
+        let widget = add_test_widget(&bridge, note.id, "desktop", coords.clone());
+        let _: GridLayoutSidecar = bridge
+            .invoke(
+                "save_grid_layout",
+                json!({
+                    "request": {
+                        "note_id": note.id,
+                        "breakpoint": "desktop",
+                        "widgets": [{
+                            "widget_id": widget.id,
+                            "widget_type": "note",
+                            "coordinates": coords,
+                            "fragment_id": null
+                        }]
+                    }
+                }),
+            )
+            .unwrap();
+        let _: LocaleSettingsResponse = bridge
+            .invoke(
+                "update_locale_settings",
+                json!({
+                    "request": {
+                        "settings": {
+                            "locale": "fa",
+                            "numeral_system": "arabic-indic",
+                            "calendar_system": "jalali"
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        let scratch = dir.path.join("scratch.txt");
+        let _: WriteFileResponse = bridge
+            .invoke(
+                "write_file",
+                json!({ "request": { "path": scratch.to_string_lossy(), "contents": "ok" } }),
+            )
+            .unwrap();
+
+        assert!(
+            dir.path.join("settings.json").exists(),
+            "AppSettings must persist inside isolated override dir"
+        );
+        assert!(
+            dir.path
+                .join("notes")
+                .join(format!("{}.md", note.id))
+                .exists(),
+            "Note .md must persist inside isolated override dir"
+        );
+        assert!(
+            dir.path
+                .join("grids")
+                .join(format!("{}.json", note.id))
+                .exists(),
+            "GridLayoutSidecar .json must persist inside isolated override dir"
+        );
+        assert!(
+            scratch.exists(),
+            "TauriBridge write_file must stay inside isolated override dir"
+        );
+        note.id
+    };
+
+    // Relaunch with the same override directory via env var and verify startup hydration.
+    let env_resolved = resolve_data_dir_override::<[&str; 0], &str>([], Some(&dir_str), None)
+        .expect("env override resolution succeeds");
+    let relaunched = TestBridge::from_override(env_resolved);
+
+    let hydrated_notes: Vec<Note> = relaunched.invoke("list_notes", json!({})).unwrap();
+    assert_eq!(hydrated_notes.len(), 1);
+    assert_eq!(hydrated_notes[0].id, note_id);
+
+    let hydrated_widgets: Vec<Widget> = relaunched.invoke("list_widgets", json!({})).unwrap();
+    assert_eq!(hydrated_widgets.len(), 1);
+    assert_eq!(hydrated_widgets[0].note_id, note_id);
+
+    let hydrated_settings: AppSettings = relaunched.invoke("get_settings", json!({})).unwrap();
+    assert_eq!(hydrated_settings.locale_settings.locale, Locale::Fa);
 }

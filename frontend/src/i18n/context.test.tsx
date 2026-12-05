@@ -70,6 +70,7 @@ describe('I18nProvider via TauriBridge seam', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('locale')).toHaveTextContent('fa');
+      expect(document.documentElement.dataset.localizationStatus).toBe('ready');
     });
 
     expect(fetchSpy).not.toHaveBeenCalled();

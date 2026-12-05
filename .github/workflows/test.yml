@@ -17,6 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Tauri build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libharfbuzz-dev
       - name: Check formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - name: Lint (clippy)
@@ -54,20 +65,44 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install system dependencies (Playwright)
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+      - name: Install Linux Tauri & WebDriver dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0 libnotify4 libnss3 libxss1 libasound2 libxtst6 xdg-utils
-      - name: Install frontend dependencies
-        run: npm ci --prefix frontend
-      - name: Build frontend
-        run: npm run build --prefix frontend
-      - name: Build Tauri binary (release)
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
-      - name: Install Playwright
-        run: npx playwright install --with-deps chromium
-      - name: Run e2e tests
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libharfbuzz-dev \
+            patchelf \
+            xdg-utils \
+            webkit2gtk-driver \
+            xvfb
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --version ^2 --locked
+      - name: Install root and frontend dependencies
         run: |
-          echo "E2e tests live in src-tauri/tests/e2e/; run with Playwright against the built Tauri binary."
-          echo "Placeholder: add @tauri-apps/driver + playwright tests and invoke them here."
+          npm ci
+          npm ci --prefix frontend
+      - name: Typecheck E2E harness
+        run: npm run typecheck:e2e
+      - name: Build Tauri binary (release)
+        run: npm run build:e2e
+      - name: Run e2e tests
+        run: xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e
+        env:
+          KENAR_NEVIS_E2E_DRIVER: tauri-driver
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

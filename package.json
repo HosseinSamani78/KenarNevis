@@ -7,10 +7,18 @@
     "build": "cargo tauri build",
     "build:frontend": "npm run build --prefix frontend",
     "build:backend": "cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "build:e2e": "npm run build:frontend && cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol",
+    "build:e2e:webdriver": "npm run build:frontend && cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol,webdriver",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:e2e": "playwright test",
+    "typecheck:e2e": "tsc --noEmit -p src-tauri/tests/e2e/tsconfig.json",
     "lint:frontend": "npm run lint --prefix frontend",
     "lint:backend": "cargo clippy --manifest-path src-tauri/Cargo.toml",
     "fmt:backend": "cargo fmt --manifest-path src-tauri/Cargo.toml"
   },
-  "devDependencies": {}
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
 }

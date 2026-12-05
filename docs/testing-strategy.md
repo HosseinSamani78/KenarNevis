@@ -1,6 +1,6 @@
 # Testing strategy
 
-KenarNevis tests three layers: Rust backend (unit + integration), React frontend (component), and Tauri e2e (Playwright with the Tauri driver). CI runs all three.
+KenarNevis tests three layers: Rust backend (unit + integration), React frontend (component), and Tauri e2e (Playwright with W3C WebDriver). CI runs all three.
 
 ## Layer 1 — Rust unit tests (backend)
 
@@ -37,31 +37,36 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
 
 **Run:** `npm test --prefix frontend`
 
-## Layer 3 — E2e Tauri tests (Playwright + Tauri driver)
+## Layer 3 — E2e Tauri tests (Playwright + W3C WebDriver)
 
-**Where:** `src-tauri/tests/e2e/` (or `tests/e2e/` at repo root; colocate with the Rust test target).
+**Where:** `src-tauri/tests/e2e/` (`playwright.config.ts` at repo root).
 
-**Stack:** Playwright + `@tauri-apps/driver` ( Tauri v2 e2e driver).
+**Stack:** `@playwright/test` driving the compiled Tauri desktop binary via a W3C WebDriver HTTP client (`src-tauri/tests/e2e/webdriverClient.ts` and `tauriHarness.ts`):
+- **Linux / CI (`tauri-driver`):** targets `tauri-driver` + `WebKitWebDriver` (`webkit2gtk-driver`) against the standard release binary (`npm run build:e2e`, built with `--features custom-protocol` and zero automation code).
+- **Local macOS (`tauri-webdriver`):** because Apple `WKWebView` has no native WebDriver binary and `tauri-driver` does not support macOS, local macOS verification uses `tauri-webdriver` paired with the optional feature-gated `tauri-plugin-webdriver` (`npm run build:e2e:webdriver`, enabling `--features custom-protocol,webdriver`; standard release builds exclude automation code).
+
+**Runtime isolation:** Each test launches the compiled binary with a fresh per-test temporary directory passed via `--data-dir <dir>` and `KENAR_NEVIS_DATA_DIR=<dir>`, isolating `PersistenceLayer` (`.md` `Note` files and `GridLayoutSidecar` JSON), `AppSettings`, `TauriBridge` file commands, and logs from user OS directories. The harness supports terminating and relaunching against the same directory (`tauriApp.relaunch()`).
 
 **What to cover (smoke, not exhaustive):**
-- App launches and main window opens.
-- Create a note → appears in list.
-- Add a widget to the grid → renders; drag a widget → position persists.
-- Change font settings → panel reflects new family/size.
-- Switch language (en ↔ fa) → RTL layout mirrors and Persian numerals render.
-- Save grid layout → sidecar JSON written; reload restores layout.
+- **Active in `smoke.spec.ts` (#19):** App launches cleanly, establishes `TauriBridge` communication with authoritative Rust `AppState`, completes workspace hydration with zero fatal console or bridge errors, isolates per-test data/log directories, and restores persisted workspace state across relaunch.
+- **Planned smoke journeys (#20 / #21):** Note/YAML frontmatter persistence and `BentoGrid` widget drag/resize/`GridLayoutSidecar` persistence across relaunch (#20); `FontSettings` live preview/persistence and `PersianLocalization` (`en ↔ fa`, RTL mirroring, Jalali dates, Persian numerals) across relaunch (#21).
 
-**Conventions:** Each e2e test boots the Tauri binary via the driver, performs actions through the webview, asserts on DOM + emitted Tauri events, then closes. Keep e2e small (smoke); behavior detail belongs in layers 1–2.
+**Conventions:** Each e2e test boots the Tauri binary via `tauriApp` fixture in `src-tauri/tests/e2e/tauriHarness.ts`, interacts through the live webview, asserts on DOM + `TauriBridge` + disk state, then tears down cleanly. Keep e2e small (smoke); behavior detail belongs in layers 1–2.
 
-**Run:** part of CI job `e2e` (builds the Tauri binary, then runs Playwright).
+**Run:**
+- Linux (CI/local with `tauri-driver` + `webkit2gtk-driver` installed):
+  `npm run build:e2e && xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e`
+- macOS (local with `cargo install tauri-webdriver --locked`):
+  `npm run build:e2e:webdriver && npm run test:e2e`
+- Typecheck E2E harness: `npm run typecheck:e2e`
 
 ## CI
 
 `.github/workflows/test.yml` runs on push/PR to `main`:
 
-1. `rust` — `cargo test --manifest-path src-tauri/Cargo.toml` + `cargo clippy` + `cargo fmt --check`.
+1. `rust` — `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`, and `cargo test --manifest-path src-tauri/Cargo.toml` (with Linux WebKitGTK build dependencies).
 2. `frontend` — `npm ci --prefix frontend`, `npm run lint --prefix frontend` (oxlint), `npm run build --prefix frontend` (tsc + vite), `npm test --prefix frontend`.
-3. `e2e` — install system deps for Playwright, `cargo build --release`, run Playwright against the built Tauri app.
+3. `e2e` — install Linux WebKitGTK / `webkit2gtk-driver` / `xvfb` and `tauri-driver`, run `npm run typecheck:e2e`, build the standalone release binary (`npm run build:e2e`), and run `xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e`.
 
 All three must pass. A failure in any layer blocks merge.
 

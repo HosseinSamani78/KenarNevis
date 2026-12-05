@@ -71,6 +71,7 @@ export function I18nProvider({ children, initialSettings }: I18nProviderProps) {
     const versionAtMount = mutationVersionRef.current;
 
     if (!hasExplicitInitial) {
+      document.documentElement.dataset.localizationStatus = 'pending';
       getLocaleSettings()
         .then((remote) => {
           if (!active || mutationVersionRef.current !== versionAtMount) return;
@@ -79,10 +80,16 @@ export function I18nProvider({ children, initialSettings }: I18nProviderProps) {
             numeral_system: remote.numeral_system,
             calendar_system: remote.calendar_system,
           });
+          document.documentElement.dataset.localizationStatus = 'ready';
         })
         .catch((err) => {
           console.error('Failed to load locale settings:', err);
+          if (active) {
+            document.documentElement.dataset.localizationStatus = 'error';
+          }
         });
+    } else {
+      document.documentElement.dataset.localizationStatus = 'ready';
     }
 
     const unsubLocale = listen('locale_settings_changed', (remote: LocaleSettings) => {

@@ -53,6 +53,7 @@ describe('AppShell, Sidebar, Modals, CommandPalette, and Settings via TauriBridg
     const noteList = await screen.findByRole('listbox', { name: 'Notes' });
     await waitFor(() => {
       expect(within(noteList).getByText('Alpha Persian Note')).toBeInTheDocument();
+      expect(document.querySelector('[data-workspace-status="ready"]')).not.toBeNull();
     });
     expect(screen.queryByText('Project Status')).not.toBeInTheDocument();
     expect(screen.queryByText('Tauri Backend')).not.toBeInTheDocument();

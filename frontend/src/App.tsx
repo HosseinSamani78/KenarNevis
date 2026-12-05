@@ -32,6 +32,7 @@ import type {
 } from './types/ipc';
 import { getWidgetCoordinates } from './components/bento-grid/gridHelpers';
 import { isValidFontSettings } from './utils/fontSettings';
+import { recordRuntimeError } from './utils/runtimeDiagnostics';
 import './App.css';
 
 const DEFAULT_FONT_SETTINGS: FontSettings = {
@@ -97,6 +98,9 @@ function App() {
   const [breakpoint, setBreakpointState] = useState<Breakpoint>(DEFAULT_BREAKPOINT);
   const [globalFontSettings, setGlobalFontSettings] =
     useState<FontSettings>(DEFAULT_FONT_SETTINGS);
+  const [workspaceStatus, setWorkspaceStatus] = useState<'hydrating' | 'ready' | 'error'>(
+    'hydrating',
+  );
 
   const selectedNoteIdRef = useRef<string | null>(selectedNoteId);
   const breakpointRef = useRef<Breakpoint>(breakpoint);
@@ -120,75 +124,78 @@ function App() {
     const unsubs: Array<() => void> = [];
 
     async function bootstrap() {
-      disposeBridge = await initializeEventListeners();
-      if (!mounted) {
-        disposeBridge();
-        return;
-      }
-
-      const handleWidgetCoordEvent = (payload: {
-        widget_id: string;
-        coordinates: GridCoordinates;
-      }) => {
-        if (!mounted) return;
-        const bpName = breakpointRef.current.name;
-        setWidgets((prev) =>
-          prev.map((w) =>
-            w.id === payload.widget_id
-              ? {
-                  ...w,
-                  coordinates: { ...w.coordinates, [bpName]: payload.coordinates },
-                }
-              : w,
-          ),
-        );
-      };
-
-      unsubs.push(
-        listen('note_created', (note: Note) => {
-          if (mounted) setNotes((prev) => upsertById(prev, note));
-        }),
-        listen('note_updated', (note: Note) => {
-          if (mounted) setNotes((prev) => upsertById(prev, note));
-        }),
-        listen('note_deleted', (id: string) => {
-          if (!mounted) return;
-          setNotes((prev) => {
-            const remaining = prev.filter((n) => n.id !== id);
-            if (selectedNoteIdRef.current === id) {
-              setSelectedNoteId(remaining[0]?.id ?? null);
-            }
-            return remaining;
-          });
-          setWidgets((prev) => prev.filter((w) => w.note_id !== id));
-        }),
-        listen('widget_added', (widget: Widget) => {
-          if (mounted) setWidgets((prev) => upsertById(prev, widget));
-        }),
-        listen('widget_moved', handleWidgetCoordEvent),
-        listen('widget_resized', handleWidgetCoordEvent),
-        listen('widget_removed', (id: string) => {
-          if (mounted) setWidgets((prev) => prev.filter((w) => w.id !== id));
-        }),
-        listen('grid_layout_changed', (layout: GridLayout) => {
-          if (!mounted) return;
-          setBreakpointState(layout.breakpoint);
-          setWidgets(layout.widgets);
-        }),
-        listen('breakpoint_changed', (bp: Breakpoint) => {
-          if (mounted) setBreakpointState(bp);
-        }),
-        listen('font_settings_changed', (fontSettings: FontSettings) => {
-          if (mounted) setGlobalFontSettings(fontSettings);
-        }),
-        listen('settings_changed', (appSettings: AppSettings) => {
-          if (!mounted) return;
-          setGlobalFontSettings(appSettings.font_settings);
-          setBreakpointState(appSettings.current_breakpoint);
-        }),
-      );
-
       try {
+        disposeBridge = await initializeEventListeners();
+        if (!mounted) {
+          disposeBridge();
+          return;
+        }
+
+        const handleWidgetCoordEvent = (payload: {
+          widget_id: string;
+          coordinates: GridCoordinates;
+        }) => {
+          if (!mounted) return;
+          const bpName = breakpointRef.current.name;
+          setWidgets((prev) =>
+            prev.map((w) =>
+              w.id === payload.widget_id
+                ? {
+                    ...w,
+                    coordinates: { ...w.coordinates, [bpName]: payload.coordinates },
+                  }
+                : w,
+            ),
+          );
+        };
+
+        unsubs.push(
+          listen('note_created', (note: Note) => {
+            if (mounted) setNotes((prev) => upsertById(prev, note));
+          }),
+          listen('note_updated', (note: Note) => {
+            if (mounted) setNotes((prev) => upsertById(prev, note));
+          }),
+          listen('note_deleted', (id: string) => {
+            if (!mounted) return;
+            setNotes((prev) => {
+              const remaining = prev.filter((n) => n.id !== id);
+              if (selectedNoteIdRef.current === id) {
+                setSelectedNoteId(remaining[0]?.id ?? null);
+              }
+              return remaining;
+            });
+            setWidgets((prev) => prev.filter((w) => w.note_id !== id));
+          }),
+          listen('widget_added', (widget: Widget) => {
+            if (mounted) setWidgets((prev) => upsertById(prev, widget));
+          }),
+          listen('widget_moved', handleWidgetCoordEvent),
+          listen('widget_resized', handleWidgetCoordEvent),
+          listen('widget_removed', (id: string) => {
+            if (mounted) setWidgets((prev) => prev.filter((w) => w.id !== id));
+          }),
+          listen('grid_layout_changed', (layout: GridLayout) => {
+            if (!mounted) return;
+            setBreakpointState(layout.breakpoint);
+            setWidgets(layout.widgets);
+          }),
+          listen('breakpoint_changed', (bp: Breakpoint) => {
+            if (mounted) setBreakpointState(bp);
+          }),
+          listen('font_settings_changed', (fontSettings: FontSettings) => {
+            if (mounted) setGlobalFontSettings(fontSettings);
+          }),
+          listen('settings_changed', (appSettings: AppSettings) => {
+            if (!mounted) return;
+            setGlobalFontSettings(appSettings.font_settings);
+            setBreakpointState(appSettings.current_breakpoint);
+          }),
+          listen('error', (err) => {
+            recordRuntimeError('tauri-bridge', err);
+          }),
+        );
+
         const [initialNotes, layout, appSettings] = await Promise.all([
           listNotes(),
           getGridLayout(),
@@ -221,8 +228,15 @@ function App() {
             );
           }
         }
+        if (mounted) {
+          setWorkspaceStatus('ready');
+        }
       } catch (err) {
         console.error('Failed to hydrate workspace:', err);
+        recordRuntimeError('tauri-bridge', err);
+        if (mounted) {
+          setWorkspaceStatus('error');
+        }
       }
     }
 
@@ -450,7 +464,7 @@ function App() {
         setNotes((prev) => upsertById(prev, updatedNote));
       }}
     >
-      <div className="app-main">
+      <div className="app-main" data-workspace-status={workspaceStatus}>
         {selectedNote ? (
           <>
             <BentoGrid

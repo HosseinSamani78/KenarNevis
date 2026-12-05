@@ -17,6 +17,11 @@ src-tauri/gen/schemas
 **/target/
 **/gen/schemas
 
+# Playwright E2E
+playwright-report/
+test-results/
+blob-report/
+
 # IDE
 .vscode/*
 !.vscode/extensions.json

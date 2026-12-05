@@ -9,8 +9,85 @@ pub use font::*;
 pub use models::ipc::*;
 pub use settings::*;
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use tauri::Manager;
+use tauri::utils::config::AppDirectoriesOverride;
 use tauri_plugin_log::{Target, TargetKind};
+
+/// Environment variable used to override all runtime app directories (data, config, local data, cache, logs).
+pub const DATA_DIR_ENV_VAR: &str = "KENAR_NEVIS_DATA_DIR";
+
+/// CLI flag used to override all runtime app directories (`--data-dir <path>` or `--data-dir=<path>`).
+pub const DATA_DIR_FLAG: &str = "--data-dir";
+
+/// Resolve an optional isolated runtime data directory from CLI arguments or environment variable.
+///
+/// CLI `--data-dir` takes precedence over `KENAR_NEVIS_DATA_DIR`. Relative paths are resolved
+/// against `current_dir` (or `std::env::current_dir()`). When unset or empty, returns `Ok(None)`
+/// so Tauri preserves default OS directory resolution.
+pub fn resolve_data_dir_override<I, S>(
+    args: I,
+    env_value: Option<&str>,
+    current_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cli_dir: Option<PathBuf> = None;
+    let mut iter = args.into_iter();
+
+    while let Some(arg) = iter.next() {
+        let arg_os = arg.as_ref();
+        if arg_os == OsStr::new(DATA_DIR_FLAG) {
+            let value = iter
+                .next()
+                .ok_or_else(|| format!("Missing path after {DATA_DIR_FLAG}"))?;
+            let value_os = value.as_ref();
+            if value_os.to_string_lossy().trim().is_empty() {
+                return Err(format!("Missing path after {DATA_DIR_FLAG}"));
+            }
+            cli_dir = Some(PathBuf::from(value_os));
+        } else if let Some(arg_str) = arg_os.to_str()
+            && let Some(raw_path) = arg_str.strip_prefix("--data-dir=")
+        {
+            if raw_path.trim().is_empty() {
+                return Err(format!("Missing path after {DATA_DIR_FLAG}="));
+            }
+            cli_dir = Some(PathBuf::from(raw_path));
+        }
+    }
+
+    let selected = cli_dir.or_else(|| {
+        env_value
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+    });
+
+    match selected {
+        None => Ok(None),
+        Some(path) if path.is_absolute() => Ok(Some(path)),
+        Some(path) => {
+            let base = match current_dir {
+                Some(cwd) => cwd.to_path_buf(),
+                None => std::env::current_dir()
+                    .map_err(|e| format!("resolve current working directory: {e}"))?,
+            };
+            Ok(Some(base.join(path)))
+        }
+    }
+}
+
+/// Apply an isolated root directory override to Tauri's `Context` before launching the app.
+pub fn apply_data_dir_override<R: tauri::Runtime>(
+    context: &mut tauri::Context<R>,
+    data_dir: Option<PathBuf>,
+) {
+    if let Some(dir) = data_dir {
+        context.config_mut().app.app_directories_override = Some(AppDirectoriesOverride::Root(dir));
+    }
+}
 /// Configure shared application state, startup persistence hydration, and all `TauriBridge` commands.
 pub fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
@@ -48,7 +125,7 @@ pub fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
                 Err(e) => tracing::warn!("failed to resolve app_data_dir on startup: {e}"),
             }
 
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, not(feature = "webdriver")))]
             if let Some(window) = app.get_webview_window("main") {
                 window.open_devtools();
             }
@@ -92,6 +169,21 @@ pub fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
 }
 
 pub fn run() {
+    let env_value = std::env::var(DATA_DIR_ENV_VAR).ok();
+    let override_dir = resolve_data_dir_override(
+        std::env::args_os().skip(1),
+        env_value.as_deref(),
+        std::env::current_dir().ok().as_deref(),
+    )
+    .expect("invalid runtime data directory override");
+
+    if let Some(ref dir) = override_dir {
+        persistence::ensure_dir(dir).expect("failed to create runtime data directory");
+    }
+
+    let mut context = tauri::generate_context!();
+    apply_data_dir_override(&mut context, override_dir);
+
     let builder = tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::default()
@@ -109,7 +201,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build());
 
+    #[cfg(feature = "webdriver")]
+    let builder = builder.plugin(tauri_plugin_webdriver::init());
+
     configure_builder(builder)
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while building tauri application");
 }
