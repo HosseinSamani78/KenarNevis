@@ -3,9 +3,15 @@ import { getFontSettings, parseMarkdown } from '../../api/tauri';
 import type { FontSettings, Note, ParseMarkdownRequest } from '../../types/ipc';
 import { useI18n } from '../../i18n/useI18n';
 import { applyAutoBidiBlocks } from './bidiHelpers';
+import {
+  buildFrontmatterTemplate,
+  buildNoteUpdateFromEditor,
+  FRONTMATTER_REGEX,
+  formatNoteForEditor,
+  type NoteSavePayload,
+} from './frontmatterHelpers';
 import { stripUnsafeTags } from '../../utils/html';
 
-const FRONTMATTER_REGEX = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 const MARKDOWN_EXTENSIONS = ['tables', 'footnotes', 'strikethrough', 'tasklist', 'math'];
 
 type EditorView = 'split' | 'edit' | 'preview';
@@ -22,6 +28,7 @@ export interface MarkdownEditorProps {
   initialContent?: string;
   fontSettings?: FontSettings;
   onSaveContent?: (content: string) => void;
+  onSaveNote?: (payload: NoteSavePayload) => void;
 }
 
 export default function MarkdownEditor({
@@ -30,9 +37,10 @@ export default function MarkdownEditor({
   initialContent,
   fontSettings: fontSettingsProp,
   onSaveContent,
+  onSaveNote,
 }: MarkdownEditorProps = {}) {
   const { t } = useI18n();
-  const seedContent = note?.content ?? initialContent ?? DEFAULT_CONTENT;
+  const seedContent = formatNoteForEditor(note, initialContent ?? DEFAULT_CONTENT);
   const [content, setContent] = useState(seedContent);
   const [previewHtml, setPreviewHtml] = useState('');
   const [loadedFontSettings, setLoadedFontSettings] = useState<FontSettings | null>(null);
@@ -46,6 +54,19 @@ export default function MarkdownEditor({
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const parseSeqRef = useRef(0);
   const initialContentRef = useRef(seedContent);
+  const noteRef = useRef<Note | null | undefined>(note);
+  const onSaveContentRef = useRef(onSaveContent);
+  const onSaveNoteRef = useRef(onSaveNote);
+  useEffect(() => {
+    noteRef.current = note;
+  }, [note]);
+  useEffect(() => {
+    onSaveContentRef.current = onSaveContent;
+  }, [onSaveContent]);
+  useEffect(() => {
+    onSaveNoteRef.current = onSaveNote;
+  }, [onSaveNote]);
+
   const errorMessage = t('error-generic');
   const errorMessageRef = useRef(errorMessage);
   useEffect(() => {
@@ -82,59 +103,65 @@ export default function MarkdownEditor({
     };
   }, [fontSettingsProp]);
 
-  const runParse = useCallback(async (value: string) => {
-    const seq = ++parseSeqRef.current;
-    const request: ParseMarkdownRequest = {
-      content: value,
-      extensions: MARKDOWN_EXTENSIONS,
-    };
-    try {
-      const response = await parseMarkdown(request);
-      if (seq === parseSeqRef.current) {
+  const persistEdit = useCallback(
+    (rawValue: string, parsedFrontmatter: Record<string, unknown> | undefined, preserveOnError: boolean) => {
+      if (onSaveNoteRef.current) {
+        if (preserveOnError) {
+          onSaveNoteRef.current({ content: rawValue });
+        } else {
+          onSaveNoteRef.current(
+            buildNoteUpdateFromEditor(rawValue, parsedFrontmatter, noteRef.current),
+          );
+        }
+      } else {
+        onSaveContentRef.current?.(rawValue);
+      }
+    },
+    [],
+  );
+
+  const runParse = useCallback(
+    async (value: string, persistAfterParse: boolean) => {
+      const seq = ++parseSeqRef.current;
+      const request: ParseMarkdownRequest = {
+        content: value,
+        extensions: MARKDOWN_EXTENSIONS,
+      };
+      try {
+        const response = await parseMarkdown(request);
+        if (seq !== parseSeqRef.current) return;
         setPreviewHtml(stripUnsafeTags(response.html));
-      }
-    } catch (err) {
-      console.error('Failed to parse markdown:', err);
-      if (seq === parseSeqRef.current) {
+        if (persistAfterParse) {
+          persistEdit(value, response.frontmatter, false);
+        }
+      } catch (err) {
+        console.error('Failed to parse markdown:', err);
+        if (seq !== parseSeqRef.current) return;
         setPreviewHtml(`<p class="editor-error">${errorMessageRef.current}</p>`);
+        if (persistAfterParse) {
+          persistEdit(value, undefined, true);
+        }
       }
-    }
-  }, []);
+    },
+    [persistEdit],
+  );
 
   // Initial asynchronous parse on mount (edits are parsed via debounced handlers).
   useEffect(() => {
-    let active = true;
-    const seq = ++parseSeqRef.current;
-    parseMarkdown({
-      content: initialContentRef.current,
-      extensions: MARKDOWN_EXTENSIONS,
-    })
-      .then((response) => {
-        if (active && seq === parseSeqRef.current) {
-          setPreviewHtml(stripUnsafeTags(response.html));
-        }
-      })
-      .catch((err) => {
-        console.error('Failed to parse initial markdown:', err);
-        if (active && seq === parseSeqRef.current) {
-          setPreviewHtml(`<p class="editor-error">${errorMessageRef.current}</p>`);
-        }
-      });
+    void runParse(initialContentRef.current, false);
     return () => {
-      active = false;
       clearDebounce();
     };
-  }, [clearDebounce]);
+  }, [clearDebounce, runParse]);
 
   const scheduleParseAndSave = useCallback(
     (next: string) => {
       clearDebounce();
       debounceTimer.current = setTimeout(() => {
-        runParse(next);
-        onSaveContent?.(next);
+        void runParse(next, true);
       }, 150);
     },
-    [clearDebounce, runParse, onSaveContent],
+    [clearDebounce, runParse],
   );
 
   const handleChange = useCallback(
@@ -148,7 +175,7 @@ export default function MarkdownEditor({
 
   const handleInsertFrontmatter = useCallback(() => {
     if (hasFrontmatter) return;
-    const fm = '---\ntitle:\ntags: []\n---\n\n';
+    const fm = buildFrontmatterTemplate(noteRef.current);
     const next = fm + content;
     setContent(next);
     scheduleParseAndSave(next);

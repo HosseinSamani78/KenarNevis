@@ -49,7 +49,8 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
 
 **What to cover (smoke, not exhaustive):**
 - **Active in `smoke.spec.ts` (#19):** App launches cleanly, establishes `TauriBridge` communication with authoritative Rust `AppState`, completes workspace hydration with zero fatal console or bridge errors, isolates per-test data/log directories, and restores persisted workspace state across relaunch.
-- **Planned smoke journeys (#20 / #21):** Note/YAML frontmatter persistence and `BentoGrid` widget drag/resize/`GridLayoutSidecar` persistence across relaunch (#20); `FontSettings` live preview/persistence and `PersianLocalization` (`en ↔ fa`, RTL mirroring, Jalali dates, Persian numerals) across relaunch (#21).
+- **Active in `workspace-persistence.spec.ts` (#20):** Creating and editing a `Note` (markdown content + YAML frontmatter), live `MarkdownDocument` rendering, `.md` persistence inside the isolated directory, `BentoGrid` `Widget` add/drag/resize pointer interactions, 1-based `GridCoordinates` bounds & collision enforcement in `AppState`, `GridLayoutSidecar` JSON disk persistence, and full cross-process relaunch restoration.
+- **Planned smoke journey (#21):** `FontSettings` live preview/persistence and `PersianLocalization` (`en ↔ fa`, RTL mirroring, Jalali dates, Persian numerals) across relaunch (#21).
 
 **Conventions:** Each e2e test boots the Tauri binary via `tauriApp` fixture in `src-tauri/tests/e2e/tauriHarness.ts`, interacts through the live webview, asserts on DOM + `TauriBridge` + disk state, then tears down cleanly. Keep e2e small (smoke); behavior detail belongs in layers 1–2.
 

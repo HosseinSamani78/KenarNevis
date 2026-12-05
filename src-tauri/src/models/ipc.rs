@@ -596,7 +596,7 @@ pub struct ListFilesResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", content = "payload")]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum AppEvent {
     NoteCreated(Note),
     NoteUpdated(Note),

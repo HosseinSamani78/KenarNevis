@@ -238,4 +238,57 @@ describe('BentoGrid interactions and all six Widget renderers via TauriBridge se
     expect(mathEl?.querySelector('mfrac')).not.toBeNull();
     expect(mathEl?.querySelector('msqrt')).not.toBeNull();
   });
+
+  it('supports MouseEvent drag and resize fallback when PointerEvent is absent (WebDriver mouse actions)', async () => {
+    const w1: Widget = {
+      id: '22222222-2222-4222-8222-000000000099',
+      note_id: noteId,
+      widget_type: 'note',
+      coordinates: {
+        desktop: { row_start: 1, col_start: 1, row_span: 2, col_span: 4 },
+      },
+      fragment_id: null,
+      created_at: '2026-12-05T10:00:00Z',
+      updated_at: '2026-12-05T10:00:00Z',
+    };
+    const mock = resetTauriBridgeMock({
+      notes: [baseNote],
+      widgets: [w1],
+    });
+    renderWorkspace();
+
+    const grid = await screen.findByRole('region', { name: 'Bento Grid' });
+    vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      bottom: 200,
+      right: 1200,
+      width: 1200,
+      height: 200,
+      toJSON: () => ({}),
+    });
+
+    const w1El = grid.children[0] as HTMLElement;
+    const w1Handle = w1El.querySelector('.widget-drag-handle') as HTMLElement;
+    fireEvent.mouseDown(w1Handle, { clientX: 50, clientY: 50, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 450, clientY: 50 });
+    fireEvent.mouseUp(window, { clientX: 450, clientY: 50, button: 0 });
+
+    await waitFor(() => {
+      expect(mock.invokeCalls.some((c) => c.cmd === 'move_widget')).toBe(true);
+    });
+    expect(w1El.style.gridColumn).toBe('5 / span 4');
+
+    const resizeHandle = within(w1El).getByLabelText('Resize Widget');
+    fireEvent.mouseDown(resizeHandle, { clientX: 800, clientY: 10, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 1000, clientY: 10 });
+    fireEvent.mouseUp(window, { clientX: 1000, clientY: 10, button: 0 });
+
+    await waitFor(() => {
+      expect(mock.invokeCalls.some((c) => c.cmd === 'resize_widget')).toBe(true);
+    });
+    expect(w1El.style.gridColumn).toBe('5 / span 6');
+  });
 });

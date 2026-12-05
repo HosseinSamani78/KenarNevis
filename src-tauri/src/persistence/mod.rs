@@ -317,6 +317,9 @@ pub fn load_widgets_from_sidecars(
         let Some(sidecar) = read_sidecar(&dir, note_id)? else {
             continue;
         };
+        if !note_ids.contains(&sidecar.note_id) {
+            continue;
+        }
 
         for (breakpoint, coords_list) in sidecar.layouts {
             for wc in coords_list {

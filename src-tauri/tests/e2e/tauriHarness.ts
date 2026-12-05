@@ -25,6 +25,11 @@ export interface RuntimeErrorEntry {
   timestamp: string;
 }
 
+export interface BridgeEventEntry {
+  event: string;
+  payload: unknown;
+}
+
 interface DriverSpec {
   executableEnvVar: string;
   installHint: string;
@@ -381,6 +386,74 @@ export class TauriAppHandle {
         description: 'TauriBridge workspace hydration',
       },
     );
+  }
+
+  /** Invoke a typed `TauriBridge` command inside the live Tauri WebView. */
+  async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+    const result = await this.client.executeAsyncScript<{
+      ok: boolean;
+      value?: T;
+      error?: string;
+    }>(
+      `
+        const [cmd, payload, done] = arguments;
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke !== 'function') {
+          done({ ok: false, error: 'window.__TAURI_INTERNALS__.invoke is unavailable' });
+          return;
+        }
+        invoke(cmd, payload ?? undefined)
+          .then((value) => done({ ok: true, value }))
+          .catch((err) => done({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      `,
+      [command, args ?? null],
+    );
+
+    if (!result.ok) {
+      throw new Error(`TauriBridge invoke('${command}') failed: ${result.error ?? 'unknown error'}`);
+    }
+    return result.value as T;
+  }
+
+  /** Subscribe inside the live WebView to real `TauriBridge` events emitted by Rust. */
+  async observeBridgeEvents(events: string[]): Promise<void> {
+    const result = await this.client.executeAsyncScript<{ ok: boolean; error?: string }>(
+      `
+        const [eventNames, done] = arguments;
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== 'function' || typeof internals.transformCallback !== 'function') {
+          done({ ok: false, error: 'window.__TAURI_INTERNALS__ event bridge unavailable' });
+          return;
+        }
+        window.__KENAR_NEVIS_E2E_EVENTS__ = [];
+        Promise.all(
+          eventNames.map((eventName) => {
+            const handler = internals.transformCallback((evt) => {
+              window.__KENAR_NEVIS_E2E_EVENTS__.push({ event: eventName, payload: evt?.payload ?? evt });
+            });
+            return internals.invoke('plugin:event|listen', {
+              event: eventName,
+              target: { kind: 'Any' },
+              handler,
+            });
+          }),
+        )
+          .then(() => done({ ok: true }))
+          .catch((err) => done({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      `,
+      [events],
+    );
+    if (!result.ok) {
+      throw new Error(`Failed to observe TauriBridge events: ${result.error ?? 'unknown error'}`);
+    }
+  }
+
+  /** Return all `TauriBridge` events captured since `observeBridgeEvents()`. */
+  async getObservedBridgeEvents(): Promise<BridgeEventEntry[]> {
+    const events = await this.client.executeScript<BridgeEventEntry[] | null>(
+      'return window.__KENAR_NEVIS_E2E_EVENTS__ ?? [];',
+    );
+    return Array.isArray(events) ? events : [];
   }
 
   /** Read any runtime errors captured by the frontend diagnostics observer since boot. */

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from './i18n/useI18n';
 import MarkdownEditor from './components/editor/MarkdownEditor';
+import type { NoteSavePayload } from './components/editor/frontmatterHelpers';
 import BentoGrid from './components/bento-grid/BentoGrid';
 import AppShell from './components/shell/AppShell';
 import {
@@ -315,10 +316,15 @@ function App() {
     }
   }, [t]);
 
-  const handleSaveNoteContent = useCallback(
-    async (noteId: string, content: string) => {
+  const handleSaveNote = useCallback(
+    async (noteId: string, payload: NoteSavePayload) => {
       try {
-        const updated = await updateNote({ id: noteId, content });
+        const updated = await updateNote({
+          id: noteId,
+          content: payload.content,
+          ...(payload.title !== undefined ? { title: payload.title } : {}),
+          ...(payload.frontmatter !== undefined ? { frontmatter: payload.frontmatter } : {}),
+        });
         setNotes((prev) => upsertById(prev, updated));
       } catch (err) {
         console.error('Failed to update note:', err);
@@ -351,8 +357,9 @@ function App() {
     async (widgetType: WidgetType = 'note', fragmentId?: string | null) => {
       if (!selectedNoteId) return;
       const bpName = breakpoint.name;
+      const currentForNote = widgetsRef.current.filter((w) => w.note_id === selectedNoteId);
       const coords = findNextFreeCoordinates(
-        activeWidgets,
+        currentForNote,
         bpName,
         breakpoint.column_count,
       );
@@ -364,14 +371,15 @@ function App() {
           coordinates: coords,
           fragment_id: fragmentId ?? null,
         });
-        const nextForNote = upsertById(activeWidgets, created);
+        const latestForNote = widgetsRef.current.filter((w) => w.note_id === selectedNoteId);
+        const nextForNote = upsertById(latestForNote, created);
         setWidgets((prev) => upsertById(prev, created));
         await persistActiveGrid(selectedNoteId, bpName, nextForNote);
       } catch (err) {
         console.error('add widget failed', err);
       }
     },
-    [selectedNoteId, breakpoint, activeWidgets, persistActiveGrid],
+    [selectedNoteId, breakpoint, persistActiveGrid],
   );
 
   const handleRemoveWidget = useCallback(
@@ -485,9 +493,7 @@ function App() {
               note={selectedNote}
               initialContent={selectedNote.content}
               fontSettings={effectiveFontSettings}
-              onSaveContent={(nextContent) =>
-                handleSaveNoteContent(selectedNote.id, nextContent)
-              }
+              onSaveNote={(payload) => handleSaveNote(selectedNote.id, payload)}
             />
           </>
         ) : (

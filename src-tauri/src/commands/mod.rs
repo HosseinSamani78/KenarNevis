@@ -96,6 +96,15 @@ pub fn validate_grid_coordinates(
     Ok(())
 }
 
+fn sorted_by_created_and_id<T>(
+    items: impl Iterator<Item = T>,
+    key: impl Fn(&T) -> (chrono::DateTime<chrono::Utc>, Uuid),
+) -> Vec<T> {
+    let mut list: Vec<T> = items.collect();
+    list.sort_by_key(key);
+    list
+}
+
 fn resolve_breakpoint(state: &AppState, name: &str) -> Result<Breakpoint, String> {
     let current = state.current_breakpoint.read().unwrap().clone();
     if current.name == name {
@@ -146,7 +155,10 @@ pub async fn get_note(state: State<'_, AppState>, id: Uuid) -> Result<Option<Not
 
 #[tauri::command]
 pub async fn list_notes(state: State<'_, AppState>) -> Result<Vec<Note>, String> {
-    Ok(state.notes.read().unwrap().values().cloned().collect())
+    Ok(sorted_by_created_and_id(
+        state.notes.read().unwrap().values().cloned(),
+        |n| (n.created_at, n.id),
+    ))
 }
 
 #[tauri::command]
@@ -235,7 +247,11 @@ pub async fn add_widget<R: Runtime>(
     let breakpoint = resolve_breakpoint(&state, &request.breakpoint)?;
     let mut widgets = state.widgets.write().unwrap();
 
-    let existing: Vec<Widget> = widgets.values().cloned().collect();
+    let existing: Vec<Widget> = widgets
+        .values()
+        .filter(|w| w.note_id == request.note_id)
+        .cloned()
+        .collect();
     validate_grid_coordinates(
         &request.coordinates,
         &breakpoint,
@@ -274,11 +290,16 @@ fn update_widget_coordinates<R: Runtime>(
     let breakpoint = resolve_breakpoint(state, breakpoint_name)?;
     let mut widgets = state.widgets.write().unwrap();
 
-    if !widgets.contains_key(&widget_id) {
-        return Err("Widget not found".to_string());
-    }
+    let note_id = widgets
+        .get(&widget_id)
+        .map(|w| w.note_id)
+        .ok_or_else(|| "Widget not found".to_string())?;
 
-    let existing: Vec<Widget> = widgets.values().cloned().collect();
+    let existing: Vec<Widget> = widgets
+        .values()
+        .filter(|w| w.note_id == note_id)
+        .cloned()
+        .collect();
     validate_grid_coordinates(
         &new_coordinates,
         &breakpoint,
@@ -341,7 +362,29 @@ pub async fn remove_widget<R: Runtime>(
     request: RemoveWidgetRequest,
 ) -> Result<(), String> {
     let removed = state.widgets.write().unwrap().remove(&request.widget_id);
-    if removed.is_some() {
+    if let Some(widget) = removed {
+        let data_dir = app_data_root(&app)?;
+        let grids_dir = sidecar_dir(&app)?;
+        if let Some(mut sidecar) = read_sidecar(&grids_dir, widget.note_id)? {
+            let mut modified = false;
+            for coords_list in sidecar.layouts.values_mut() {
+                let before = coords_list.len();
+                coords_list.retain(|wc| wc.widget_id != request.widget_id);
+                if coords_list.len() != before {
+                    modified = true;
+                }
+            }
+            if modified {
+                sidecar.updated_at = chrono::Utc::now();
+                write_sidecar(&grids_dir, &sidecar)?;
+                let saved_path = sidecar_path(&grids_dir, widget.note_id);
+                persistence::try_commit_changes(
+                    &data_dir,
+                    &[saved_path.as_path()],
+                    &format!("grids: prune removed widget {}", request.widget_id),
+                );
+            }
+        }
         emit_event(&app, AppEvent::WidgetRemoved(request.widget_id));
         Ok(())
     } else {
@@ -351,13 +394,18 @@ pub async fn remove_widget<R: Runtime>(
 
 #[tauri::command]
 pub async fn list_widgets(state: State<'_, AppState>) -> Result<Vec<Widget>, String> {
-    Ok(state.widgets.read().unwrap().values().cloned().collect())
+    Ok(sorted_by_created_and_id(
+        state.widgets.read().unwrap().values().cloned(),
+        |w| (w.created_at, w.id),
+    ))
 }
 
 #[tauri::command]
 pub async fn get_grid_layout(state: State<'_, AppState>) -> Result<GridLayout, String> {
     let breakpoint = state.current_breakpoint.read().unwrap().clone();
-    let widgets = state.widgets.read().unwrap().values().cloned().collect();
+    let widgets = sorted_by_created_and_id(state.widgets.read().unwrap().values().cloned(), |w| {
+        (w.created_at, w.id)
+    });
     Ok(GridLayout {
         breakpoint,
         widgets,
@@ -372,6 +420,33 @@ pub async fn save_grid_layout<R: Runtime>(
     state: State<'_, AppState>,
     request: SaveGridLayoutRequest,
 ) -> Result<GridLayoutSidecar, String> {
+    if !state.notes.read().unwrap().contains_key(&request.note_id) {
+        return Err("Note not found".to_string());
+    }
+    let breakpoint = resolve_breakpoint(&state, &request.breakpoint)?;
+    let now = chrono::Utc::now();
+    let mut validated: Vec<Widget> = Vec::with_capacity(request.widgets.len());
+    for wc in &request.widgets {
+        validate_grid_coordinates(
+            &wc.coordinates,
+            &breakpoint,
+            &validated,
+            None,
+            &request.breakpoint,
+        )?;
+        let mut w = Widget {
+            id: wc.widget_id,
+            note_id: request.note_id,
+            widget_type: wc.widget_type.clone(),
+            coordinates: std::collections::HashMap::new(),
+            fragment_id: wc.fragment_id.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        w.set_coordinates(request.breakpoint.clone(), wc.coordinates.clone());
+        validated.push(w);
+    }
+
     let data_dir = app_data_root(&app)?;
     let grids_dir = sidecar_dir(&app)?;
     let mut sidecar = read_sidecar(&grids_dir, request.note_id)?
@@ -388,7 +463,6 @@ pub async fn save_grid_layout<R: Runtime>(
 
     let all_widgets = {
         let mut widgets_lock = state.widgets.write().unwrap();
-        let now = chrono::Utc::now();
         for wc in &request.widgets {
             let entry = widgets_lock.entry(wc.widget_id).or_insert_with(|| Widget {
                 id: wc.widget_id,
@@ -401,7 +475,7 @@ pub async fn save_grid_layout<R: Runtime>(
             });
             entry.set_coordinates(request.breakpoint.clone(), wc.coordinates.clone());
         }
-        widgets_lock.values().cloned().collect()
+        sorted_by_created_and_id(widgets_lock.values().cloned(), |w| (w.created_at, w.id))
     };
 
     let layout = GridLayout {
@@ -470,7 +544,7 @@ pub async fn recalculate_grid<R: Runtime>(
                 widget.set_coordinates(request.to_breakpoint.clone(), wc.coordinates.clone());
             }
         }
-        widgets_lock.values().cloned().collect()
+        sorted_by_created_and_id(widgets_lock.values().cloned(), |w| (w.created_at, w.id))
     };
 
     commit_and_save_settings(&app, &state, |s| {
@@ -743,7 +817,9 @@ pub async fn set_breakpoint<R: Runtime>(
     })?;
     emit_event(&app, AppEvent::BreakpointChanged(breakpoint.clone()));
 
-    let widgets = state.widgets.read().unwrap().values().cloned().collect();
+    let widgets = sorted_by_created_and_id(state.widgets.read().unwrap().values().cloned(), |w| {
+        (w.created_at, w.id)
+    });
     let layout = GridLayout {
         breakpoint: breakpoint.clone(),
         widgets,
@@ -1073,7 +1149,13 @@ fn extract_headings_from_events(events: &[Event]) -> Vec<HeadingInfo> {
 fn extract_frontmatter_and_body(content: &str) -> (serde_json::Value, &str) {
     let (yaml_opt, body) = persistence::split_yaml_frontmatter(content);
     let frontmatter = yaml_opt
-        .and_then(|yaml| serde_yaml::from_str::<serde_json::Value>(yaml).ok())
+        .and_then(|yaml| serde_yaml::from_str::<serde_yaml::Value>(yaml).ok())
+        .and_then(|val| match val {
+            serde_yaml::Value::Mapping(map) => {
+                serde_json::to_value(serde_yaml::Value::Mapping(map)).ok()
+            }
+            _ => None,
+        })
         .unwrap_or_else(|| serde_json::json!({}));
     (frontmatter, body)
 }

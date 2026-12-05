@@ -8,6 +8,13 @@ export interface WaitOptions {
   description?: string;
 }
 
+export interface ElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** Error raised when a W3C WebDriver endpoint returns an error payload or unexpected status. */
 export class WebDriverError extends Error {
   readonly status: number;
@@ -142,12 +149,127 @@ export class WebDriverClient {
     return extractElementId(raw);
   }
 
+  async findElements(selector: string, using: W3cLocatorStrategy = 'css selector'): Promise<string[]> {
+    const raw = await this.request<Array<Record<string, unknown>>>('POST', '/elements', {
+      using,
+      value: selector,
+    });
+    return Array.isArray(raw) ? raw.map(extractElementId) : [];
+  }
+
+  async findElementFrom(
+    parentElementId: string,
+    selector: string,
+    using: W3cLocatorStrategy = 'css selector',
+  ): Promise<string> {
+    const raw = await this.request<Record<string, unknown>>(
+      'POST',
+      `/element/${encodeURIComponent(parentElementId)}/element`,
+      { using, value: selector },
+    );
+    return extractElementId(raw);
+  }
+
   async click(elementId: string): Promise<void> {
     await this.request('POST', `/element/${encodeURIComponent(elementId)}/click`, {});
   }
 
+  async clear(elementId: string): Promise<void> {
+    await this.request('POST', `/element/${encodeURIComponent(elementId)}/clear`, {});
+  }
+
+  async sendKeys(elementId: string, text: string): Promise<void> {
+    await this.request('POST', `/element/${encodeURIComponent(elementId)}/value`, { text });
+  }
+
+  async selectOptionByValue(selectElementId: string, value: string): Promise<void> {
+    await this.findElementFrom(selectElementId, `option[value="${value}"]`);
+    await this.executeScript(
+      `
+        const [selectEl, nextValue] = arguments;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
+        if (setter) {
+          setter.call(selectEl, nextValue);
+        } else {
+          selectEl.value = nextValue;
+        }
+        selectEl.dispatchEvent(new Event('input', { bubbles: true }));
+        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+      `,
+      [{ [ELEMENT_KEY]: selectElementId }, value],
+    );
+  }
+
+  async getText(elementId: string): Promise<string> {
+    return this.request<string>('GET', `/element/${encodeURIComponent(elementId)}/text`);
+  }
+
+  async getAttribute(elementId: string, name: string): Promise<string | null> {
+    return this.request<string | null>(
+      'GET',
+      `/element/${encodeURIComponent(elementId)}/attribute/${encodeURIComponent(name)}`,
+    );
+  }
+
+  async getProperty<T = unknown>(elementId: string, name: string): Promise<T> {
+    return this.request<T>(
+      'GET',
+      `/element/${encodeURIComponent(elementId)}/property/${encodeURIComponent(name)}`,
+    );
+  }
+
   async isDisplayed(elementId: string): Promise<boolean> {
     return this.request<boolean>('GET', `/element/${encodeURIComponent(elementId)}/displayed`);
+  }
+
+  async getViewportRect(elementId: string): Promise<ElementRect> {
+    return this.executeScript<ElementRect>(
+      `
+        const el = arguments[0];
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      `,
+      [{ [ELEMENT_KEY]: elementId }],
+    );
+  }
+
+  async performActions(actions: unknown[]): Promise<void> {
+    await this.request('POST', '/actions', { actions });
+  }
+
+  async releaseActions(): Promise<void> {
+    await this.request('DELETE', '/actions');
+  }
+
+  /** Perform a real W3C WebDriver pointer drag from `elementId`'s center by `(deltaX, deltaY)` px. */
+  async dragBy(elementId: string, deltaX: number, deltaY: number): Promise<void> {
+    const rect = await this.getViewportRect(elementId);
+    const startX = Math.round(rect.x + rect.width / 2);
+    const startY = Math.round(rect.y + rect.height / 2);
+    const endX = Math.round(startX + deltaX);
+    const endY = Math.round(startY + deltaY);
+    const midX = Math.round((startX + endX) / 2);
+    const midY = Math.round((startY + endY) / 2);
+
+    try {
+      await this.performActions([
+        {
+          type: 'pointer',
+          id: 'mouse',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            { type: 'pointerMove', duration: 0, origin: 'viewport', x: startX, y: startY },
+            { type: 'pointerDown', button: 0 },
+            { type: 'pointerMove', duration: 25, origin: 'viewport', x: midX, y: midY },
+            { type: 'pointerMove', duration: 25, origin: 'viewport', x: endX, y: endY },
+            { type: 'pointerUp', button: 0 },
+          ],
+        },
+      ]);
+    } finally {
+      await this.releaseActions().catch(() => {});
+    }
   }
 
   async executeScript<T>(script: string, args: unknown[] = []): Promise<T> {

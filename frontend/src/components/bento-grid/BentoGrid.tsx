@@ -37,6 +37,7 @@ interface BentoGridProps {
 }
 
 interface InteractionState {
+  inputKind: 'pointer' | 'mouse';
   mode: 'move' | 'resize';
   id: string;
   base: GridCoordinates;
@@ -45,6 +46,15 @@ interface InteractionState {
   originY: number;
   cellW: number;
   cellH: number;
+}
+
+function coordsChanged(a: GridCoordinates, b: GridCoordinates): boolean {
+  return (
+    a.row_start !== b.row_start ||
+    a.col_start !== b.col_start ||
+    a.row_span !== b.row_span ||
+    a.col_span !== b.col_span
+  );
 }
 
 export default function BentoGrid({
@@ -98,8 +108,16 @@ export default function BentoGrid({
   );
 
   const startInteraction = useCallback(
-    (mode: 'move' | 'resize', e: React.PointerEvent, widget: Widget) => {
+    (
+      inputKind: 'pointer' | 'mouse',
+      mode: 'move' | 'resize',
+      e: React.PointerEvent | React.MouseEvent,
+      widget: Widget,
+    ) => {
       if (expandedWidget) return;
+      if (interactionRef.current) return;
+      if ('button' in e && e.button !== 0) return;
+
       if (mode === 'move') {
         const targetEl = e.target as HTMLElement | null;
         if (targetEl?.closest('button, input, textarea, select, a')) return;
@@ -123,6 +141,7 @@ export default function BentoGrid({
       e.preventDefault();
       const coords = getWidgetCoordinates(widget, breakpointName);
       const next: InteractionState = {
+        inputKind,
         mode,
         id: widget.id,
         base: coords,
@@ -134,20 +153,22 @@ export default function BentoGrid({
       };
       interactionRef.current = next;
       setInteraction(next);
-      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      if (inputKind === 'pointer' && 'pointerId' in e) {
+        (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      }
     },
     [expandedWidget, columnCount, widgets, breakpointName],
   );
 
   useEffect(() => {
-    const onPointerMove = (e: PointerEvent) => {
+    const updateMove = (inputKind: 'pointer' | 'mouse', clientX: number, clientY: number) => {
       const active = interactionRef.current;
-      if (!active) return;
+      if (!active || active.inputKind !== inputKind) return;
       const snap = active.mode === 'move' ? snapDrag : snapResize;
       const tentative = snap({
         box: active.base,
-        dx: e.clientX - active.originX,
-        dy: e.clientY - active.originY,
+        dx: clientX - active.originX,
+        dy: clientY - active.originY,
         cellW: active.cellW,
         cellH: active.cellH,
         colCount: columnCount,
@@ -160,11 +181,12 @@ export default function BentoGrid({
       }
     };
 
-    const onUp = () => {
+    const finishInteraction = (inputKind: 'pointer' | 'mouse') => {
       const active = interactionRef.current;
-      if (!active) return;
+      if (!active || active.inputKind !== inputKind) return;
       interactionRef.current = null;
       setInteraction(null);
+      if (!coordsChanged(active.base, active.current)) return;
       if (active.mode === 'move') {
         onMove?.(active.id, active.current);
       } else {
@@ -172,13 +194,22 @@ export default function BentoGrid({
       }
     };
 
+    const onPointerMove = (e: PointerEvent) => updateMove('pointer', e.clientX, e.clientY);
+    const onPointerUp = () => finishInteraction('pointer');
+    const onMouseMove = (e: MouseEvent) => updateMove('mouse', e.clientX, e.clientY);
+    const onMouseUp = () => finishInteraction('mouse');
+
     window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
     };
   }, [otherCoords, columnCount, onMove, onResize]);
 
@@ -262,7 +293,8 @@ export default function BentoGrid({
               >
                 <div
                   className="widget-drag-handle"
-                  onPointerDown={(e) => startInteraction('move', e, widget)}
+                  onPointerDown={(e) => startInteraction('pointer', 'move', e, widget)}
+                  onMouseDown={(e) => startInteraction('mouse', 'move', e, widget)}
                 >
                   <WidgetRenderer
                     widget={widget}
@@ -304,7 +336,8 @@ export default function BentoGrid({
                 {!isExpanded && onResize && (
                   <div
                     className="widget-resize-handle"
-                    onPointerDown={(e) => startInteraction('resize', e, widget)}
+                    onPointerDown={(e) => startInteraction('pointer', 'resize', e, widget)}
+                    onMouseDown={(e) => startInteraction('mouse', 'resize', e, widget)}
                     aria-label={t('grid-resize-widget')}
                   />
                 )}

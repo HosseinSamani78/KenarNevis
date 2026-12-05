@@ -1494,3 +1494,299 @@ fn test_runtime_data_dir_override_isolates_persistence_and_relaunch_hydration() 
     let hydrated_settings: AppSettings = relaunched.invoke("get_settings", json!({})).unwrap();
     assert_eq!(hydrated_settings.locale_settings.locale, Locale::Fa);
 }
+
+#[test]
+fn test_parse_markdown_empty_yaml_frontmatter_returns_empty_object() {
+    let dir = TempDirGuard::new("kenar-md-empty-fm");
+    let bridge = TestBridge::new(&dir.path);
+
+    let parsed: ParseMarkdownResponse = bridge
+        .invoke(
+            "parse_markdown",
+            json!({
+                "request": {
+                    "content": "---\n---\n\n# Body Heading",
+                    "extensions": ["tables", "footnotes", "strikethrough", "tasklist", "math"]
+                }
+            }),
+        )
+        .expect("parse_markdown should handle empty YAML frontmatter");
+
+    assert_eq!(
+        parsed.frontmatter,
+        json!({}),
+        "empty YAML frontmatter must parse as an empty JSON object"
+    );
+    assert!(parsed.html.contains("Body Heading"));
+}
+
+#[test]
+fn test_widgets_on_distinct_notes_do_not_collide_at_same_coordinates() {
+    let dir = TempDirGuard::new("kenar-widget-per-note");
+    let bridge = TestBridge::new(&dir.path);
+
+    let note_a = create_test_note(&bridge, "Note A", "");
+    let note_b = create_test_note(&bridge, "Note B", "");
+    let shared_coords = GridCoordinates::new(1, 1, 2, 4);
+
+    let wa = add_test_widget(&bridge, note_a.id, "desktop", shared_coords.clone());
+    let wb = add_test_widget(&bridge, note_b.id, "desktop", shared_coords.clone());
+
+    assert_eq!(
+        wa.get_coordinates("desktop").unwrap(),
+        &shared_coords,
+        "note A widget must keep its desktop coordinates"
+    );
+    assert_eq!(
+        wb.get_coordinates("desktop").unwrap(),
+        &shared_coords,
+        "note B widget must allow identical coordinates on its own BentoGrid"
+    );
+
+    let moved_b: Widget = bridge
+        .invoke(
+            "move_widget",
+            json!({
+                "request": {
+                    "widget_id": wb.id,
+                    "breakpoint": "desktop",
+                    "coordinates": { "row_start": 1, "col_start": 1, "row_span": 2, "col_span": 6 }
+                }
+            }),
+        )
+        .expect("moving note B widget must not collide with note A widget");
+    assert_eq!(
+        moved_b.get_coordinates("desktop").unwrap().col_span,
+        6,
+        "moved note B widget should widen to 6 columns"
+    );
+}
+
+#[test]
+fn test_save_grid_layout_rejects_missing_note() {
+    let dir = TempDirGuard::new("kenar-sidecar-missing-note");
+    let bridge = TestBridge::new(&dir.path);
+    let missing_note_id = Uuid::new_v4();
+
+    let err = bridge
+        .invoke::<GridLayoutSidecar>(
+            "save_grid_layout",
+            json!({
+                "request": {
+                    "note_id": missing_note_id,
+                    "breakpoint": "desktop",
+                    "widgets": [{
+                        "widget_id": Uuid::new_v4(),
+                        "widget_type": "note",
+                        "coordinates": { "row_start": 1, "col_start": 1, "row_span": 2, "col_span": 4 },
+                        "fragment_id": null
+                    }]
+                }
+            }),
+        )
+        .unwrap_err();
+    assert!(err.contains("Note not found"), "unexpected error: {err}");
+    assert!(
+        !dir.path
+            .join("grids")
+            .join(format!("{missing_note_id}.json"))
+            .exists(),
+        "missing note must not write an orphaned sidecar"
+    );
+}
+
+#[test]
+fn test_save_grid_layout_rejects_out_of_bounds_coordinates() {
+    let dir = TempDirGuard::new("kenar-sidecar-oob");
+    let bridge = TestBridge::new(&dir.path);
+    let note = create_test_note(&bridge, "Validate OOB Sidecar", "");
+
+    let oob_err = bridge
+        .invoke::<GridLayoutSidecar>(
+            "save_grid_layout",
+            json!({
+                "request": {
+                    "note_id": note.id,
+                    "breakpoint": "desktop",
+                    "widgets": [{
+                        "widget_id": Uuid::new_v4(),
+                        "widget_type": "note",
+                        "coordinates": { "row_start": 1, "col_start": 10, "row_span": 2, "col_span": 4 },
+                        "fragment_id": null
+                    }]
+                }
+            }),
+        )
+        .unwrap_err();
+    assert!(oob_err.contains("exceeds grid columns"), "got: {oob_err}");
+    assert!(
+        !dir.path
+            .join("grids")
+            .join(format!("{}.json", note.id))
+            .exists(),
+        "out-of-bounds sidecar must not be written"
+    );
+}
+
+#[test]
+fn test_save_grid_layout_rejects_overlapping_coordinates() {
+    let dir = TempDirGuard::new("kenar-sidecar-overlap");
+    let bridge = TestBridge::new(&dir.path);
+    let note = create_test_note(&bridge, "Validate Overlap Sidecar", "");
+
+    let overlap_err = bridge
+        .invoke::<GridLayoutSidecar>(
+            "save_grid_layout",
+            json!({
+                "request": {
+                    "note_id": note.id,
+                    "breakpoint": "desktop",
+                    "widgets": [
+                        {
+                            "widget_id": Uuid::new_v4(),
+                            "widget_type": "note",
+                            "coordinates": { "row_start": 1, "col_start": 1, "row_span": 2, "col_span": 4 },
+                            "fragment_id": null
+                        },
+                        {
+                            "widget_id": Uuid::new_v4(),
+                            "widget_type": "callout",
+                            "coordinates": { "row_start": 1, "col_start": 3, "row_span": 2, "col_span": 4 },
+                            "fragment_id": null
+                        }
+                    ]
+                }
+            }),
+        )
+        .unwrap_err();
+    assert!(overlap_err.contains("overlaps"), "got: {overlap_err}");
+    assert!(
+        !dir.path
+            .join("grids")
+            .join(format!("{}.json", note.id))
+            .exists(),
+        "overlapping sidecar must not be written"
+    );
+}
+
+#[test]
+fn test_remove_widget_prunes_sidecar_across_breakpoints_before_relaunch() {
+    let dir = TempDirGuard::new("kenar-widget-remove-sidecar");
+    let note_id = {
+        let bridge = TestBridge::new(&dir.path);
+        let note = create_test_note(&bridge, "Prune Sidecar", "");
+        let w1 = add_test_widget(
+            &bridge,
+            note.id,
+            "desktop",
+            GridCoordinates::new(1, 1, 2, 4),
+        );
+        let w2 = add_test_widget(
+            &bridge,
+            note.id,
+            "desktop",
+            GridCoordinates::new(1, 5, 2, 4),
+        );
+
+        for (bp, coords_w2) in [
+            ("desktop", GridCoordinates::new(1, 5, 2, 4)),
+            ("mobile", GridCoordinates::new(3, 1, 2, 4)),
+        ] {
+            let _: GridLayoutSidecar = bridge
+                .invoke(
+                    "save_grid_layout",
+                    json!({
+                        "request": {
+                            "note_id": note.id,
+                            "breakpoint": bp,
+                            "widgets": [
+                                {
+                                    "widget_id": w1.id,
+                                    "widget_type": "note",
+                                    "coordinates": { "row_start": 1, "col_start": 1, "row_span": 2, "col_span": 4 },
+                                    "fragment_id": null
+                                },
+                                {
+                                    "widget_id": w2.id,
+                                    "widget_type": "note",
+                                    "coordinates": coords_w2,
+                                    "fragment_id": null
+                                }
+                            ]
+                        }
+                    }),
+                )
+                .unwrap();
+        }
+
+        let _: () = bridge
+            .invoke(
+                "remove_widget",
+                json!({ "request": { "widget_id": w2.id } }),
+            )
+            .unwrap();
+        note.id
+    };
+
+    let reloaded = TestBridge::new(&dir.path);
+    let widgets: Vec<Widget> = reloaded.invoke("list_widgets", json!({})).unwrap();
+    assert_eq!(
+        widgets.len(),
+        1,
+        "deleted widget must stay pruned across breakpoints after relaunch"
+    );
+    assert_eq!(
+        widgets[0].note_id, note_id,
+        "surviving widget must belong to note"
+    );
+}
+
+#[test]
+fn test_app_events_serialize_with_snake_case_type_matching_event_name() {
+    let dir = TempDirGuard::new("kenar-event-wire");
+    let bridge = TestBridge::new(&dir.path);
+    let note_events = bridge.capture_events("note_created");
+    let widget_events = bridge.capture_events("widget_added");
+    let grid_events = bridge.capture_events("grid_layout_changed");
+
+    let note = create_test_note(&bridge, "Wire Event Note", "Body");
+    let coords = GridCoordinates::new(1, 1, 2, 4);
+    let widget = add_test_widget(&bridge, note.id, "desktop", coords.clone());
+    let _: GridLayoutSidecar = bridge
+        .invoke(
+            "save_grid_layout",
+            json!({
+                "request": {
+                    "note_id": note.id,
+                    "breakpoint": "desktop",
+                    "widgets": [{
+                        "widget_id": widget.id,
+                        "widget_type": "note",
+                        "coordinates": coords,
+                        "fragment_id": null
+                    }]
+                }
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(
+        note_events.lock().unwrap()[0]["type"],
+        json!("note_created"),
+        "note_created wire type must be snake_case"
+    );
+    assert_eq!(
+        widget_events.lock().unwrap()[0]["type"],
+        json!("widget_added"),
+        "widget_added wire type must be snake_case"
+    );
+    assert_eq!(
+        grid_events.lock().unwrap()[0]["type"],
+        json!("grid_layout_changed"),
+        "grid_layout_changed wire type must be snake_case"
+    );
+    assert!(
+        grid_events.lock().unwrap()[0]["payload"]["widgets"].is_array(),
+        "grid_layout_changed payload must unwrap to GridLayout"
+    );
+}

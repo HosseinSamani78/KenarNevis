@@ -398,10 +398,10 @@ export class TauriBridgeMock {
     return found;
   }
 
-  private validateCoordinates(
+  private validateBox(
     coords: GridCoordinates,
     breakpoint: Breakpoint,
-    excludeId?: string,
+    occupiedBoxes: Iterable<GridCoordinates>,
   ): void {
     if (
       coords.row_start < 1 ||
@@ -416,13 +416,26 @@ export class TauriBridgeMock {
         `Widget exceeds grid columns: ${coords.col_start} + ${coords.col_span} > ${breakpoint.column_count}`,
       );
     }
-    for (const widget of this.widgets.values()) {
-      if (widget.id === excludeId) continue;
-      const existing = widget.coordinates[breakpoint.name];
-      if (existing && boxesOverlap(coords, existing)) {
+    for (const existing of occupiedBoxes) {
+      if (boxesOverlap(coords, existing)) {
         throw new Error('Widget overlaps with existing widget');
       }
     }
+  }
+
+  private validateCoordinates(
+    coords: GridCoordinates,
+    breakpoint: Breakpoint,
+    noteId: string,
+    excludeId?: string,
+  ): void {
+    const occupied: GridCoordinates[] = [];
+    for (const widget of this.widgets.values()) {
+      if (widget.note_id !== noteId || widget.id === excludeId) continue;
+      const existing = widget.coordinates[breakpoint.name];
+      if (existing) occupied.push(existing);
+    }
+    this.validateBox(coords, breakpoint, occupied);
   }
 
   invoke = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
@@ -496,7 +509,7 @@ export class TauriBridgeMock {
         const bpName = String(req.breakpoint ?? 'desktop');
         const bp = this.resolveBreakpoint(bpName);
         const coords = req.coordinates as GridCoordinates;
-        this.validateCoordinates(coords, bp);
+        this.validateCoordinates(coords, bp, noteId);
         const now = new Date().toISOString();
         const widget: Widget = {
           id: this.nextUuid('22222222-2222-4222-8222'),
@@ -520,7 +533,7 @@ export class TauriBridgeMock {
         const bpName = String(req.breakpoint ?? 'desktop');
         const bp = this.resolveBreakpoint(bpName);
         const coords = req.coordinates as GridCoordinates;
-        this.validateCoordinates(coords, bp, widgetId);
+        this.validateCoordinates(coords, bp, widget.note_id, widgetId);
         const updated: Widget = {
           ...widget,
           coordinates: { ...widget.coordinates, [bpName]: { ...coords } },
@@ -534,8 +547,15 @@ export class TauriBridgeMock {
 
       case 'remove_widget': {
         const widgetId = String(req.widget_id ?? '');
-        if (!this.widgets.has(widgetId)) throw new Error('Widget not found');
+        const existing = this.widgets.get(widgetId);
+        if (!existing) throw new Error('Widget not found');
         this.widgets.delete(widgetId);
+        const sidecar = this.sidecars.get(existing.note_id);
+        if (sidecar) {
+          for (const bp of Object.keys(sidecar.layouts)) {
+            sidecar.layouts[bp] = sidecar.layouts[bp].filter((wc) => wc.widget_id !== widgetId);
+          }
+        }
         this.emit('widget_removed', widgetId);
         return undefined as T;
       }
@@ -555,7 +575,13 @@ export class TauriBridgeMock {
       case 'save_grid_layout': {
         const noteId = String(req.note_id ?? '');
         const bpName = String(req.breakpoint ?? 'desktop');
+        const bp = this.resolveBreakpoint(bpName);
         const items = (req.widgets as WidgetCoordinates[]) ?? [];
+        const checked: GridCoordinates[] = [];
+        for (const wc of items) {
+          this.validateBox(wc.coordinates, bp, checked);
+          checked.push(wc.coordinates);
+        }
         const existingSidecar = this.sidecars.get(noteId) ?? {
           note_id: noteId,
           schema_version: 1,
