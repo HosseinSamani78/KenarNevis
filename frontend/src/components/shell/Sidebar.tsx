@@ -1,51 +1,78 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listNotes } from '../../api/tauri';
 import type { Note } from '../../types/ipc';
-import { useI18n } from '../../i18n/context';
+import { useI18n } from '../../i18n/useI18n';
 import './Sidebar.css';
 
 interface SidebarProps {
   isOpen: boolean;
   onToggle: () => void;
   onNoteSelect: (noteId: string) => void;
+  onNewNote?: () => void;
   selectedNoteId: string | null;
+  notes?: Note[];
+}
+
+function getNoteTags(note: Note): string[] {
+  const raw = note.frontmatter?.tags;
+  if (Array.isArray(raw)) {
+    return raw.map((tag) => String(tag).trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
 }
 
 export default function Sidebar({
   isOpen,
   onToggle,
   onNoteSelect,
+  onNewNote,
   selectedNoteId,
+  notes: notesProp,
 }: SidebarProps) {
   const { t } = useI18n();
-  const [notes, setNotes] = useState<Note[]>([]);
+  const [localNotes, setLocalNotes] = useState<Note[]>([]);
   const [query, setQuery] = useState('');
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const prevOpenRef = useRef(isOpen);
 
   useEffect(() => {
+    if (notesProp !== undefined) return;
     listNotes()
-      .then(setNotes)
-      .catch(err => console.error('Failed to list notes:', err));
-  }, []);
+      .then(setLocalNotes)
+      .catch((err) => console.error('Failed to list notes:', err));
+  }, [notesProp]);
+
+  const notes = notesProp ?? localNotes;
 
   const filteredNotes = useMemo(() => {
-    const q = query.toLowerCase();
-    return notes.filter(
-      n =>
+    const q = query.trim().toLowerCase();
+    return notes.filter((n) => {
+      const tags = getNoteTags(n);
+      if (selectedTag && !tags.includes(selectedTag)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         n.title.toLowerCase().includes(q) ||
-        n.content.toLowerCase().includes(q),
-    );
-  }, [notes, query]);
+        n.content.toLowerCase().includes(q) ||
+        tags.some((tag) => tag.toLowerCase().includes(q))
+      );
+    });
+  }, [notes, query, selectedTag]);
 
   const allTags = useMemo(() => {
     const tags = new Set<string>();
     for (const n of notes) {
-      const t = n.frontmatter?.tags;
-      if (Array.isArray(t)) {
-        for (const tag of t) tags.add(String(tag));
-      } else if (typeof t === 'string') {
-        tags.add(t);
+      for (const tag of getNoteTags(n)) {
+        tags.add(tag);
       }
     }
     return [...tags].sort();
@@ -58,11 +85,12 @@ export default function Sidebar({
     [onNoteSelect],
   );
 
-  // Focus search when sidebar opens.
+  // Focus search input when sidebar expands from collapsed state.
   useEffect(() => {
-    if (isOpen && searchRef.current) {
+    if (isOpen && !prevOpenRef.current && searchRef.current) {
       searchRef.current.focus();
     }
+    prevOpenRef.current = isOpen;
   }, [isOpen]);
 
   if (!isOpen) {
@@ -97,7 +125,7 @@ export default function Sidebar({
         <button
           type="button"
           className="sidebar-new"
-          onClick={() => onNoteSelect('__new__')}
+          onClick={() => (onNewNote ? onNewNote() : onNoteSelect('__new__'))}
           title={t('shell-new-note')}
           aria-label={t('shell-new-note')}
         >
@@ -112,7 +140,7 @@ export default function Sidebar({
           className="sidebar-search-input"
           placeholder={t('shell-search-notes')}
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={(e) => setQuery(e.target.value)}
           aria-label={t('shell-search-notes')}
         />
       </div>
@@ -133,28 +161,31 @@ export default function Sidebar({
           className={`sidebar-tag-list ${tagsOpen ? 'open' : ''}`}
           role="list"
         >
-          {allTags.map(tag => (
-            <li key={tag}>
-              <button
-                type="button"
-                className="sidebar-tag"
-                onClick={() => setQuery(tag)}
-                aria-pressed={query === tag}
-              >
-                #{tag}
-              </button>
-            </li>
-          ))}
+          {allTags.map((tag) => {
+            const active = selectedTag === tag;
+            return (
+              <li key={tag}>
+                <button
+                  type="button"
+                  className="sidebar-tag"
+                  onClick={() => setSelectedTag(active ? null : tag)}
+                  aria-pressed={active}
+                >
+                  #{tag}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       </section>
 
       <nav className="sidebar-note-list" role="listbox" aria-label={t('shell-notes')}>
         {filteredNotes.length === 0 ? (
           <div className="sidebar-empty">
-            <p>{query ? t('shell-no-notes') : t('shell-create-first')}</p>
+            <p>{query || selectedTag ? t('shell-no-notes') : t('shell-create-first')}</p>
           </div>
         ) : (
-          filteredNotes.map(note => (
+          filteredNotes.map((note) => (
             <button
               key={note.id}
               type="button"

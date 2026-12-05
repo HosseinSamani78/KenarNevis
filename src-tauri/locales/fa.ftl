@@ -2,19 +2,19 @@
 
 # App title and branding
 app-title = کنارنویس
-app-subtitle = برنامه یادداشت بento-grid
+app-subtitle = برنامه یادداشت شبکه بنتو
 
 # Header
 header-title = کنارنویس
-header-subtitle = برنامه یادداشت بento-grid
+header-subtitle = برنامه یادداشت شبکه بنتو
 
 # Status cards
 status-tauri-backend = بک‌اند Tauri
 status-frontend = فرانت‌اند (React + Vite)
-status-markdown-parser = پارسِر Markdown
+status-markdown-parser = پارسر مارک‌داون
 status-font-shaping = شکل‌دهی فونت (rustybuzz)
 status-bento-grid = شبکه بنتو
-status-rtl-layout = چیدمان RTL
+status-rtl-layout = چیدمان راست‌به‌چپ
 
 # Status values
 status-connected = متصل
@@ -40,7 +40,7 @@ language-persian = فارسی
 
 # Numeral options
 numerals-latin = لاتین (123)
-numerals-arabic-indic = عربی-اندیک (۱۲۳)
+numerals-arabic-indic = فارسی / عربی-هندی (۱۲۳)
 
 # Calendar options
 calendar-gregorian = میلادی
@@ -53,10 +53,10 @@ font-size = اندازه فونت
 font-weight = ضخامت فونت
 font-line-height = ارتفاع خط
 font-letter-spacing = فاصله حروف
-font-rtl-override = غلبه RTL
+font-rtl-override = غلبه راست‌به‌چپ
 
 # Grid
-grid-title = چیدمان شبکه
+grid-title = شبکه بنتو
 grid-breakpoint = نقطه شکست
 grid-columns = ستون‌ها
 grid-min-width = حداقل عرض
@@ -68,10 +68,10 @@ grid-resize-widget = تغییر اندازه ویجت
 # Widget types
 widget-note = یادداشت
 widget-note-fragment = قطعه یادداشت
-widget-embed = جاسازی
-widget-callout = صدا زدن / اشتراک
-widget-mermaid = مریمید
-widget-math = ریاضی
+widget-embed = پیوست
+widget-callout = نکته و هشدار
+widget-mermaid = نمودار
+widget-math = فرمول ریاضی
 
 # Actions
 action-save = ذخیره
@@ -79,8 +79,8 @@ action-cancel = انصراف
 action-delete = حذف
 action-edit = ویرایش
 action-create = ایجاد
-action-add = اضافه کردن
-action-remove = برداشتن
+action-add = افزودن
+action-remove = حذف
 action-close = بستن
 action-open = باز کردن
 

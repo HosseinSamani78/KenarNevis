@@ -1,328 +1,318 @@
-import { useState, useRef, useCallback, useEffect } from 'react'
-import type { Widget, GridCoordinates } from '../../types/ipc'
-import WidgetRenderer from './WidgetRenderer'
-import './BentoGrid.css'
+import { useState, useRef, useCallback, useEffect, useId } from 'react';
+import type { Breakpoint, GridCoordinates, Note, Widget, WidgetType } from '../../types/ipc';
+import { useI18n } from '../../i18n/useI18n';
+import { formatNumerals } from '../../i18n/numerals';
+import WidgetRenderer from './WidgetRenderer';
+import { getWidgetCoordinates, overlaps, snapDrag, snapResize } from './gridHelpers';
+import './BentoGrid.css';
+
+const BREAKPOINTS: Breakpoint[] = [
+  { name: 'mobile', min_width: 0, column_count: 4 },
+  { name: 'tablet', min_width: 640, column_count: 8 },
+  { name: 'desktop', min_width: 1024, column_count: 12 },
+  { name: 'wide', min_width: 1440, column_count: 16 },
+];
+
+const WIDGET_TYPES: WidgetType[] = [
+  'note',
+  'note_fragment',
+  'embed',
+  'callout',
+  'mermaid',
+  'math',
+];
 
 interface BentoGridProps {
-  widgets: Widget[]
-  columns?: number
-  onAdd?: (widgetType: string) => void
-  onRemove?: (widgetId: string) => void
-  onMove?: (widgetId: string, coordinates: GridCoordinates) => void
-  onResize?: (widgetId: string, coordinates: GridCoordinates) => void
+  widgets: Widget[];
+  notes?: Note[];
+  activeNote?: Note | null;
+  breakpoint?: Breakpoint;
+  columns?: number;
+  onAdd?: (widgetType: string) => void;
+  onRemove?: (widgetId: string) => void;
+  onMove?: (widgetId: string, coordinates: GridCoordinates) => void;
+  onResize?: (widgetId: string, coordinates: GridCoordinates) => void;
+  onBreakpointChange?: (breakpoint: Breakpoint) => void;
+  onSelectNote?: (noteId: string) => void;
 }
 
-interface DragState {
-  id: string
-  col_start: number
-  row_start: number
-  col_span: number
-  row_span: number
-  originX: number
-  originY: number
-  cellW: number
-  cellH: number
-}
-
-/** Check whether two 1-based grid coordinate boxes overlap. */
-export function overlaps(a: GridCoordinates, b: GridCoordinates): boolean {
-  return (
-    a.col_start < b.col_start + b.col_span &&
-    a.col_start + a.col_span > b.col_start &&
-    a.row_start < b.row_start + b.row_span &&
-    a.row_start + a.row_span > b.row_start
-  )
-}
-
-/** Tentative coordinates after dragging by (dx, dy) px, snapped to grid cells. */
-function snapDrag(
-  col_start: number,
-  row_start: number,
-  col_span: number,
-  row_span: number,
-  dx: number,
-  dy: number,
-  cellW: number,
-  cellH: number,
-  colCount: number,
-): GridCoordinates {
-  const newCol = Math.max(
-    1,
-    Math.min(colCount - col_span + 1, Math.round((col_start - 1 + dx / cellW)) + 1),
-  )
-  const newRow = Math.max(1, Math.round((row_start - 1 + dy / cellH)) + 1)
-  return { row_start: newRow, col_start: newCol, row_span, col_span }
-}
-
-/** Tentative coordinates after resizing by (dx, dy) px, snapped to grid cells. */
-function snapResize(
-  col_start: number,
-  row_start: number,
-  col_span: number,
-  row_span: number,
-  dx: number,
-  dy: number,
-  cellW: number,
-  cellH: number,
-  colCount: number,
-): GridCoordinates {
-  const newColSpan = Math.max(1, Math.min(colCount - col_start + 1, col_span + Math.round(dx / cellW)))
-  const newRowSpan = Math.max(1, row_span + Math.round(dy / cellH))
-  return { row_start, col_start, row_span: newRowSpan, col_span: newColSpan }
+interface InteractionState {
+  mode: 'move' | 'resize';
+  id: string;
+  base: GridCoordinates;
+  current: GridCoordinates;
+  originX: number;
+  originY: number;
+  cellW: number;
+  cellH: number;
 }
 
 export default function BentoGrid({
   widgets,
+  notes = [],
+  activeNote = null,
+  breakpoint,
   columns: columnsProp = 12,
   onAdd,
   onRemove,
   onMove,
   onResize,
+  onBreakpointChange,
+  onSelectNote,
 }: BentoGridProps) {
-  const gridRef = useRef<HTMLDivElement>(null)
-  const [expandedWidget, setExpandedWidget] = useState<string | null>(null)
-  const [dragging, setDragging] = useState<DragState | null>(null)
-  const [resizing, setResizing] = useState<DragState | null>(null)
+  const { t, settings: i18nSettings } = useI18n();
+  const bpId = useId();
+  const typeId = useId();
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [expandedWidget, setExpandedWidget] = useState<string | null>(null);
+  const [selectedType, setSelectedType] = useState<WidgetType>('note');
+  const [interaction, setInteraction] = useState<InteractionState | null>(null);
+  const interactionRef = useRef<InteractionState | null>(null);
 
-  // Inferred column count from the rightmost occupied column; fallback to the prop.
+  const breakpointName = breakpoint?.name ?? 'desktop';
+  const baseColumns = breakpoint?.column_count ?? columnsProp;
   const columnCount = Math.max(
-    columnsProp,
-    ...widgets.map(w => w.coordinates.col_start + w.coordinates.col_span - 1),
-  )
+    baseColumns,
+    ...widgets.map((w) => {
+      const c = getWidgetCoordinates(w, breakpointName);
+      return c.col_start + c.col_span - 1;
+    }),
+  );
 
-  // Coordinates used for rendering while a drag/resize is in progress (local, uncommitted).
   const displayCoords = useCallback(
     (widget: Widget): GridCoordinates => {
-      const base = widget.coordinates
-      if (dragging && dragging.id === widget.id) {
-        return {
-          row_start: dragging.row_start,
-          col_start: dragging.col_start,
-          row_span: dragging.row_span,
-          col_span: dragging.col_span,
-        }
+      if (interaction && interaction.id === widget.id) {
+        return interaction.current;
       }
-      if (resizing && resizing.id === widget.id) {
-        return {
-          row_start: resizing.row_start,
-          col_start: resizing.col_start,
-          row_span: resizing.row_span,
-          col_span: resizing.col_span,
-        }
-      }
-      return base
+      return getWidgetCoordinates(widget, breakpointName);
     },
-    [dragging, resizing],
-  )
+    [breakpointName, interaction],
+  );
 
   const otherCoords = useCallback(
-    (id: string): GridCoordinates[] => widgets.filter(w => w.id !== id).map(w => w.coordinates),
-    [widgets],
-  )
+    (id: string): GridCoordinates[] =>
+      widgets
+        .filter((w) => w.id !== id)
+        .map((w) => getWidgetCoordinates(w, breakpointName)),
+    [widgets, breakpointName],
+  );
 
-  const startDrag = useCallback(
-    (e: React.PointerEvent, widget: Widget) => {
-      if (expandedWidget) return
-      e.preventDefault()
-      const el = gridRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      const cellW = rect.width / columnCount
-      const rowsUsed = Math.max(1, ...widgets.map(w => w.coordinates.row_start + w.coordinates.row_span - 1))
-      const cellH = rect.height / rowsUsed
-      const coords = widget.coordinates
-      setDragging({
+  const startInteraction = useCallback(
+    (mode: 'move' | 'resize', e: React.PointerEvent, widget: Widget) => {
+      if (expandedWidget) return;
+      if (mode === 'move') {
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.closest('button, input, textarea, select, a')) return;
+      } else {
+        e.stopPropagation();
+      }
+
+      const el = gridRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const cellW = Math.max(1, rect.width / columnCount);
+      const rowsUsed = Math.max(
+        1,
+        ...widgets.map((w) => {
+          const c = getWidgetCoordinates(w, breakpointName);
+          return c.row_start + c.row_span - 1;
+        }),
+      );
+      const cellH = Math.max(1, rect.height / rowsUsed);
+
+      e.preventDefault();
+      const coords = getWidgetCoordinates(widget, breakpointName);
+      const next: InteractionState = {
+        mode,
         id: widget.id,
-        col_start: coords.col_start,
-        row_start: coords.row_start,
-        col_span: coords.col_span,
-        row_span: coords.row_span,
+        base: coords,
+        current: coords,
         originX: e.clientX,
         originY: e.clientY,
         cellW,
         cellH,
-      })
-      const target = e.currentTarget as HTMLElement
-      target.setPointerCapture(e.pointerId)
+      };
+      interactionRef.current = next;
+      setInteraction(next);
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     },
-    [widgets, columnCount, expandedWidget],
-  )
+    [expandedWidget, columnCount, widgets, breakpointName],
+  );
 
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
-      if (!dragging) return
-      const dx = e.clientX - dragging.originX
-      const dy = e.clientY - dragging.originY
-      const tentative = snapDrag(
-        dragging.col_start,
-        dragging.row_start,
-        dragging.col_span,
-        dragging.row_span,
-        dx,
-        dy,
-        dragging.cellW,
-        dragging.cellH,
-        columnCount,
-      )
-      const collides = otherCoords(dragging.id).some(c => overlaps(tentative, c))
-      if (!collides) {
-        setDragging(d => (d ? { ...d, col_start: tentative.col_start, row_start: tentative.row_start } : null))
+      const active = interactionRef.current;
+      if (!active) return;
+      const snap = active.mode === 'move' ? snapDrag : snapResize;
+      const tentative = snap({
+        box: active.base,
+        dx: e.clientX - active.originX,
+        dy: e.clientY - active.originY,
+        cellW: active.cellW,
+        cellH: active.cellH,
+        colCount: columnCount,
+        isRtl: document.documentElement.dir === 'rtl',
+      });
+      if (!otherCoords(active.id).some((c) => overlaps(tentative, c))) {
+        const updated: InteractionState = { ...active, current: tentative };
+        interactionRef.current = updated;
+        setInteraction(updated);
       }
-    }
-    const onUp = () => {
-      if (!dragging) return
-      const { id, col_start, row_start, col_span, row_span } = dragging
-      setDragging(null)
-      onMove?.(id, { row_start, col_start, row_span, col_span })
-    }
-    window.addEventListener('pointermove', onPointerMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-    return () => {
-      window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-    }
-  }, [dragging, otherCoords, columnCount, onMove])
+    };
 
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      if (!resizing) return
-      const dx = e.clientX - resizing.originX
-      const dy = e.clientY - resizing.originY
-      const tentative = snapResize(
-        resizing.col_start,
-        resizing.row_start,
-        resizing.col_span,
-        resizing.row_span,
-        dx,
-        dy,
-        resizing.cellW,
-        resizing.cellH,
-        columnCount,
-      )
-      const collides = otherCoords(resizing.id).some(c => overlaps(tentative, c))
-      if (!collides) {
-        setResizing(d => (d ? { ...d, col_span: tentative.col_span, row_span: tentative.row_span } : null))
+    const onUp = () => {
+      const active = interactionRef.current;
+      if (!active) return;
+      interactionRef.current = null;
+      setInteraction(null);
+      if (active.mode === 'move') {
+        onMove?.(active.id, active.current);
+      } else {
+        onResize?.(active.id, active.current);
       }
-    }
-    const onUp = () => {
-      if (!resizing) return
-      const { id, col_start, row_start, col_span, row_span } = resizing
-      setResizing(null)
-      onResize?.(id, { row_start, col_start, row_span, col_span })
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-    }
-  }, [resizing, otherCoords, columnCount, onResize])
-
-  const startResize = useCallback(
-    (e: React.PointerEvent, widget: Widget) => {
-      if (expandedWidget) return
-      e.preventDefault()
-      e.stopPropagation()
-      const el = gridRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      const cellW = rect.width / columnCount
-      const rowsUsed = Math.max(1, ...widgets.map(w => w.coordinates.row_start + w.coordinates.row_span - 1))
-      const cellH = rect.height / rowsUsed
-      const coords = widget.coordinates
-      setResizing({
-        id: widget.id,
-        col_start: coords.col_start,
-        row_start: coords.row_start,
-        col_span: coords.col_span,
-        row_span: coords.row_span,
-        originX: e.clientX,
-        originY: e.clientY,
-        cellW,
-        cellH,
-      })
-      const target = e.currentTarget as HTMLElement
-      target.setPointerCapture(e.pointerId)
-    },
-    [widgets, columnCount, expandedWidget],
-  )
-
-  if (widgets.length === 0) {
-    return (
-      <section className="bento-grid-empty" ref={gridRef}>
-        <h2>Bento Grid</h2>
-        <p>No widgets yet.</p>
-        {onAdd && <button type="button" onClick={() => onAdd('note')}>
-          Add Widget
-        </button>}
-      </section>
-    );
-  }
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [otherCoords, columnCount, onMove, onResize]);
 
   return (
-    <section className="bento-grid" ref={gridRef}>
-      {widgets.map(widget => {
-        const isExpanded = expandedWidget === widget.id
-        const { col_start, col_span, row_start, row_span } = displayCoords(widget)
-
-        return (
-          <div
-            key={widget.id}
-            className={`widget-card ${(dragging?.id === widget.id || resizing?.id === widget.id) ? 'is-moving' : ''}`}
-            style={{
-              gridColumn: isExpanded ? `1 / -1` : `${col_start} / span ${col_span}`,
-              gridRow: `${row_start} / span ${row_span}`,
-            }}
-          >
-            <div
-              className="widget-drag-handle"
-              onPointerDown={e => startDrag(e, widget)}
+    <div className="bento-grid-wrapper">
+      <div className="add-widget-bar">
+        {onBreakpointChange && (
+          <div className="bento-breakpoint-control">
+            <label htmlFor={bpId}>{t('grid-breakpoint')}</label>
+            <select
+              id={bpId}
+              value={breakpointName}
+              onChange={(e) => {
+                const chosen = BREAKPOINTS.find((b) => b.name === e.target.value);
+                if (chosen) onBreakpointChange(chosen);
+              }}
             >
-              <WidgetRenderer widget={widget} />
-              {isExpanded ? (
-                <button
-                  type="button"
-                  className="widget-collapse"
-                  onClick={() => setExpandedWidget(null)}
-                  aria-label="Collapse widget"
-                >
-                  Collapse
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="widget-expand"
-                  onClick={() => setExpandedWidget(widget.id)}
-                  aria-label="Expand widget"
-                >
-                  Expand
-                </button>
-              )}
-            </div>
-            {!isExpanded && onRemove && (
-              <button
-                type="button"
-                className="widget-remove"
-                onClick={() => onRemove(widget.id)}
-                aria-label="Remove widget"
-              >
-                Remove
-              </button>
-            )}
-            {!isExpanded && onResize && (
-              <div
-                className="widget-resize-handle"
-                onPointerDown={e => startResize(e, widget)}
-                aria-label="Resize widget"
-              />
-            )}
+              {BREAKPOINTS.map((bp) => (
+                <option key={bp.name} value={bp.name}>
+                  {t(`breakpoint-${bp.name}`)} (
+                  {formatNumerals(String(bp.column_count), i18nSettings.numeral_system)})
+                </option>
+              ))}
+            </select>
           </div>
-        );
-      })}
-    </section>
+        )}
+
+        {onAdd && (
+          <div className="bento-add-control">
+            <label htmlFor={typeId} className="sr-only">
+              {t('grid-add-widget')}
+            </label>
+            <select
+              id={typeId}
+              aria-label={t('grid-add-widget')}
+              value={selectedType}
+              onChange={(e) => setSelectedType(e.target.value as WidgetType)}
+            >
+              {WIDGET_TYPES.map((wt) => (
+                <option key={wt} value={wt}>
+                  {t(`widget-${wt === 'note_fragment' ? 'note-fragment' : wt}`)}
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={() => onAdd(selectedType)}>
+              {t('grid-add-widget')}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {widgets.length === 0 ? (
+        <section
+          className="bento-grid-empty"
+          ref={gridRef}
+          aria-label={t('grid-title')}
+        >
+          <h2>{t('grid-title')}</h2>
+          <p>{t('grid-empty')}</p>
+        </section>
+      ) : (
+        <section
+          className="bento-grid"
+          ref={gridRef}
+          aria-label={t('grid-title')}
+          style={{ gridTemplateColumns: `repeat(${columnCount}, 1fr)` }}
+        >
+          {widgets.map((widget) => {
+            const isExpanded = expandedWidget === widget.id;
+            const { col_start, col_span, row_start, row_span } = displayCoords(widget);
+
+            return (
+              <div
+                key={widget.id}
+                data-widget-id={widget.id}
+                className={`widget-card ${interaction?.id === widget.id ? 'is-moving' : ''}`}
+                style={{
+                  gridColumn: isExpanded ? '1 / -1' : `${col_start} / span ${col_span}`,
+                  gridRow: `${row_start} / span ${row_span}`,
+                }}
+              >
+                <div
+                  className="widget-drag-handle"
+                  onPointerDown={(e) => startInteraction('move', e, widget)}
+                >
+                  <WidgetRenderer
+                    widget={widget}
+                    notes={notes}
+                    activeNote={activeNote}
+                    onSelectNote={onSelectNote}
+                    onRemoveWidget={onRemove}
+                  />
+                  {isExpanded ? (
+                    <button
+                      type="button"
+                      className="widget-collapse"
+                      onClick={() => setExpandedWidget(null)}
+                      aria-label={t('grid-collapse-widget')}
+                    >
+                      {t('grid-collapse-widget')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="widget-expand"
+                      onClick={() => setExpandedWidget(widget.id)}
+                      aria-label={t('grid-expand-widget')}
+                    >
+                      {t('grid-expand-widget')}
+                    </button>
+                  )}
+                </div>
+                {!isExpanded && onRemove && (
+                  <button
+                    type="button"
+                    className="widget-remove"
+                    onClick={() => onRemove(widget.id)}
+                    aria-label={t('grid-remove-widget')}
+                  >
+                    {t('grid-remove-widget')}
+                  </button>
+                )}
+                {!isExpanded && onResize && (
+                  <div
+                    className="widget-resize-handle"
+                    onPointerDown={(e) => startInteraction('resize', e, widget)}
+                    aria-label={t('grid-resize-widget')}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+    </div>
   );
 }

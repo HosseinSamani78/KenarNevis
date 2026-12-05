@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Sidebar from './Sidebar';
-import CommandPalette from './CommandPalette';
+import CommandPalette, { type PaletteItem } from './CommandPalette';
 import Modal from './Modal';
 import FontSettingsPanel from '../font/FontSettingsPanel';
-import { useI18n } from '../../i18n/context';
+import SettingsPanel from '../settings/SettingsPanel';
+import { useI18n } from '../../i18n/useI18n';
 import { getNote } from '../../api/tauri';
-import type { Note } from '../../types/ipc';
+import type { FontSettings, Note } from '../../types/ipc';
 import './AppShell.css';
 
 /**
@@ -16,82 +17,160 @@ import './AppShell.css';
  */
 interface AppShellProps {
   children: React.ReactNode;
+  notes?: Note[];
+  selectedNoteId?: string | null;
+  selectedNote?: Note | null;
+  onSelectNote?: (noteId: string) => void;
+  onNewNote?: () => void;
+  globalFontSettings?: FontSettings;
+  onGlobalFontSaved?: (settings: FontSettings) => void;
+  onNoteFontSaved?: (note: Note) => void;
 }
 
-export default function AppShell({ children }: AppShellProps) {
+function FormattedTimestamp({ isoDate }: { isoDate: string }) {
+  const { formatDate, settings } = useI18n();
+  const cacheKey = `${isoDate}|${settings.locale}|${settings.numeral_system}|${settings.calendar_system}`;
+  const [resolved, setResolved] = useState<{ key: string; value: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const ms = Date.parse(isoDate);
+    if (Number.isNaN(ms)) return;
+    formatDate(Math.floor(ms / 1000), 'short').then((formatted) => {
+      if (active) setResolved({ key: cacheKey, value: formatted });
+    });
+    return () => {
+      active = false;
+    };
+  }, [isoDate, formatDate, cacheKey]);
+
+  const display = resolved?.key === cacheKey ? resolved.value : isoDate;
+  return <>{display}</>;
+}
+
+export default function AppShell({
+  children,
+  notes,
+  selectedNoteId: selectedNoteIdProp,
+  selectedNote: selectedNoteProp,
+  onSelectNote,
+  onNewNote,
+  globalFontSettings,
+  onGlobalFontSaved,
+  onNoteFontSaved,
+}: AppShellProps) {
   const { t } = useI18n();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [noteMetaOpen, setNoteMetaOpen] = useState(false);
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const [selectedNote, setSelectedNote] = useState<Note | null>(null);
+  const [uncontrolledNoteId, setUncontrolledNoteId] = useState<string | null>(null);
+  const [uncontrolledNote, setUncontrolledNote] = useState<Note | null>(null);
+
+  const selectedNoteId =
+    selectedNoteIdProp !== undefined ? selectedNoteIdProp : uncontrolledNoteId;
+  const selectedNote =
+    selectedNoteProp !== undefined ? selectedNoteProp : uncontrolledNote;
 
   const handleNoteSelect = useCallback(
     async (id: string) => {
       if (id === '__new__') {
-        setSelectedNoteId(null);
-        setSelectedNote(null);
+        if (onNewNote) {
+          onNewNote();
+          return;
+        }
+        setUncontrolledNoteId(null);
+        setUncontrolledNote(null);
         return;
       }
-      setSelectedNoteId(id);
+      if (onSelectNote) {
+        onSelectNote(id);
+        return;
+      }
+      setUncontrolledNoteId(id);
       try {
         const note = await getNote(id);
-        setSelectedNote(note ?? null);
+        setUncontrolledNote(note ?? null);
       } catch (err) {
         console.error('Failed to load note:', err);
-        setSelectedNote(null);
+        setUncontrolledNote(null);
       }
     },
-    [],
+    [onNewNote, onSelectNote],
   );
 
-  const paletteItems = [
-    {
-      id: 'new-note',
-      label: t('palette-new-note'),
-      hint: t('shell-notes'),
-      shortcut: t('palette-shortcut-new-note'),
-      onSelect: () => {
-        setSelectedNoteId(null);
-        setSelectedNote(null);
-        setPaletteOpen(false);
-      },
-    },
-    {
-      id: 'settings',
-      label: t('palette-settings'),
-      hint: t('modal-settings'),
-      shortcut: t('palette-shortcut-settings'),
-      onSelect: () => {
-        setPaletteOpen(false);
-        setSettingsOpen(true);
-      },
-    },
-    {
-      id: 'font-picker',
-      label: t('palette-font-picker'),
-      hint: t('modal-font-picker'),
-      shortcut: t('palette-shortcut-font-picker'),
-      onSelect: () => {
-        setPaletteOpen(false);
-        setFontPickerOpen(true);
-      },
-    },
-    {
-      id: 'note-metadata',
-      label: t('palette-note-metadata'),
-      hint: t('modal-note-metadata'),
-      shortcut: t('palette-shortcut-note-metadata'),
-      onSelect: () => {
-        setPaletteOpen(false);
-        setNoteMetaOpen(true);
-      },
-    },
-  ];
+  const handleNewNote = useCallback(() => {
+    if (onNewNote) {
+      onNewNote();
+    } else {
+      setUncontrolledNoteId(null);
+      setUncontrolledNote(null);
+    }
+  }, [onNewNote]);
 
-  // Global Cmd+K to open the command palette.
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    const base: PaletteItem[] = [
+      {
+        id: 'new-note',
+        label: t('palette-new-note'),
+        hint: t('shell-notes'),
+        shortcut: t('palette-shortcut-new-note'),
+        onSelect: () => {
+          setPaletteOpen(false);
+          handleNewNote();
+        },
+      },
+      {
+        id: 'settings',
+        label: t('palette-settings'),
+        hint: t('modal-settings'),
+        shortcut: t('palette-shortcut-settings'),
+        onSelect: () => {
+          setPaletteOpen(false);
+          setSettingsOpen(true);
+        },
+      },
+      {
+        id: 'font-picker',
+        label: t('palette-font-picker'),
+        hint: t('modal-font-picker'),
+        shortcut: t('palette-shortcut-font-picker'),
+        onSelect: () => {
+          setPaletteOpen(false);
+          setFontPickerOpen(true);
+        },
+      },
+      {
+        id: 'note-metadata',
+        label: t('palette-note-metadata'),
+        hint: t('modal-note-metadata'),
+        shortcut: t('palette-shortcut-note-metadata'),
+        onSelect: () => {
+          setPaletteOpen(false);
+          setNoteMetaOpen(true);
+        },
+      },
+    ];
+
+    if (notes && notes.length > 0) {
+      for (const note of notes) {
+        base.push({
+          id: `note-${note.id}`,
+          label: note.title || t('shell-untitled'),
+          hint: t('palette-open-note'),
+          onSelect: () => {
+            setPaletteOpen(false);
+            handleNoteSelect(note.id);
+          },
+        });
+      }
+    }
+
+    return base;
+  }, [t, notes, handleNewNote, handleNoteSelect]);
+
+  // Global Cmd+K / Ctrl+K to open the command palette.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -109,7 +188,7 @@ export default function AppShell({ children }: AppShellProps) {
         <button
           type="button"
           className="app-shell-menu"
-          onClick={() => setSidebarOpen(prev => !prev)}
+          onClick={() => setSidebarOpen((prev) => !prev)}
           aria-label={t('shell-toggle-sidebar')}
           aria-expanded={sidebarOpen}
           aria-controls="app-shell-sidebar"
@@ -146,9 +225,11 @@ export default function AppShell({ children }: AppShellProps) {
       >
         <Sidebar
           isOpen={sidebarOpen}
-          onToggle={() => setSidebarOpen(prev => !prev)}
+          onToggle={() => setSidebarOpen((prev) => !prev)}
           onNoteSelect={handleNoteSelect}
+          onNewNote={handleNewNote}
           selectedNoteId={selectedNoteId}
+          notes={notes}
         />
       </aside>
 
@@ -163,10 +244,12 @@ export default function AppShell({ children }: AppShellProps) {
                 {selectedNote.title || t('shell-untitled')}
               </p>
               <p>
-                <strong>{t('note-created')}:</strong> {selectedNote.created_at}
+                <strong>{t('note-created')}:</strong>{' '}
+                <FormattedTimestamp isoDate={selectedNote.created_at} />
               </p>
               <p>
-                <strong>{t('note-updated')}:</strong> {selectedNote.updated_at}
+                <strong>{t('note-updated')}:</strong>{' '}
+                <FormattedTimestamp isoDate={selectedNote.updated_at} />
               </p>
             </aside>
           )}
@@ -178,7 +261,12 @@ export default function AppShell({ children }: AppShellProps) {
         onClose={() => setSettingsOpen(false)}
         titleKey="modal-settings"
       >
-        <FontSettingsPanel />
+        <SettingsPanel
+          activeNote={selectedNote}
+          globalFontSettings={globalFontSettings}
+          onGlobalFontSaved={onGlobalFontSaved}
+          onNoteFontSaved={onNoteFontSaved}
+        />
       </Modal>
 
       <Modal
@@ -186,7 +274,12 @@ export default function AppShell({ children }: AppShellProps) {
         onClose={() => setFontPickerOpen(false)}
         titleKey="modal-font-picker"
       >
-        <p>{t('settings-font-coming-soon')}</p>
+        <FontSettingsPanel
+          activeNote={selectedNote}
+          globalFontSettings={globalFontSettings}
+          onGlobalFontSaved={onGlobalFontSaved}
+          onNoteFontSaved={onNoteFontSaved}
+        />
       </Modal>
 
       <Modal
@@ -202,13 +295,16 @@ export default function AppShell({ children }: AppShellProps) {
             </p>
             <p>
               <strong>{t('note-content')}:</strong>{' '}
-              {selectedNote.content.slice(0, 120)}{selectedNote.content.length > 120 ? '…' : ''}
+              {selectedNote.content.slice(0, 120)}
+              {selectedNote.content.length > 120 ? '…' : ''}
             </p>
             <p>
-              <strong>{t('note-created')}:</strong> {selectedNote.created_at}
+              <strong>{t('note-created')}:</strong>{' '}
+              <FormattedTimestamp isoDate={selectedNote.created_at} />
             </p>
             <p>
-              <strong>{t('note-updated')}:</strong> {selectedNote.updated_at}
+              <strong>{t('note-updated')}:</strong>{' '}
+              <FormattedTimestamp isoDate={selectedNote.updated_at} />
             </p>
           </>
         ) : (

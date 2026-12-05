@@ -6,6 +6,7 @@ import type {
   WidgetCoordinates,
   FontSettings,
   GridLayout,
+  GridLayoutSidecar,
   Breakpoint,
   AppSettings,
   CreateNoteRequest,
@@ -22,13 +23,12 @@ import type {
   ParseMarkdownRequest,
   ParseMarkdownResponse,
   AppEvent,
-  LocaleSettings,
+  UpdateLocaleSettingsRequest,
   LocaleSettingsResponse,
   FormatDateRequest,
   FormatDateResponse,
   TranslateRequest,
   TranslateResponse,
-  // File I/O types
   ReadFileRequest,
   ReadFileResponse,
   WriteFileRequest,
@@ -82,11 +82,13 @@ export async function removeWidget(request: RemoveWidgetRequest): Promise<void> 
   return invoke('remove_widget', { request });
 }
 
-export async function saveGridLayout(request: SaveGridLayoutRequest): Promise<void> {
+export async function saveGridLayout(request: SaveGridLayoutRequest): Promise<GridLayoutSidecar> {
   return invoke('save_grid_layout', { request });
 }
 
-export async function loadGridLayout(request: LoadGridLayoutRequest): Promise<WidgetCoordinates[]> {
+export async function loadGridLayout(
+  request: LoadGridLayoutRequest,
+): Promise<WidgetCoordinates[] | null> {
   return invoke('load_grid_layout', { request });
 }
 
@@ -98,12 +100,11 @@ export async function listWidgets(): Promise<Widget[]> {
   return invoke('list_widgets');
 }
 
-
 export async function getGridLayout(): Promise<GridLayout> {
   return invoke('get_grid_layout');
 }
 
-// ===== Font Settings =====
+// ===== Font & App Settings =====
 
 export async function getFontSettings(): Promise<FontSettings> {
   return invoke('get_font_settings');
@@ -112,6 +113,7 @@ export async function getFontSettings(): Promise<FontSettings> {
 export async function updateFontSettings(request: UpdateFontSettingsRequest): Promise<FontSettings> {
   return invoke('update_font_settings', { request });
 }
+
 export async function getSettings(): Promise<AppSettings> {
   return invoke('get_settings');
 }
@@ -119,8 +121,6 @@ export async function getSettings(): Promise<AppSettings> {
 export async function resetSettings(): Promise<AppSettings> {
   return invoke('reset_settings');
 }
-
-// ===== Font Shaping =====
 
 // ===== Font Shaping =====
 
@@ -136,7 +136,9 @@ export async function measureText(request: MeasureTextRequest): Promise<MeasureT
   return invoke('measure_text', { request });
 }
 
-export async function resolveFontFallback(request: FontFallbackRequest): Promise<FontFallbackResponse> {
+export async function resolveFontFallback(
+  request: FontFallbackRequest,
+): Promise<FontFallbackResponse> {
   return invoke('resolve_font_fallback', { request });
 }
 
@@ -157,11 +159,14 @@ export async function parseMarkdown(request: ParseMarkdownRequest): Promise<Pars
 }
 
 // ===== Localization =====
+
 export async function getLocaleSettings(): Promise<LocaleSettingsResponse> {
-  return invoke('get_locale_settings', { request: {} });
+  return invoke('get_locale_settings');
 }
 
-export async function updateLocaleSettings(request: { settings: LocaleSettings }): Promise<LocaleSettingsResponse> {
+export async function updateLocaleSettings(
+  request: UpdateLocaleSettingsRequest,
+): Promise<LocaleSettingsResponse> {
   return invoke('update_locale_settings', { request });
 }
 
@@ -172,6 +177,7 @@ export async function formatDate(request: FormatDateRequest): Promise<FormatDate
 export async function translate(request: TranslateRequest): Promise<TranslateResponse> {
   return invoke('translate', { request });
 }
+
 // ===== File I/O =====
 
 export async function readFile(request: ReadFileRequest): Promise<ReadFileResponse> {
@@ -191,9 +197,39 @@ export async function listFiles(request: ListFilesRequest): Promise<ListFilesRes
 type EventCallback<T> = (payload: T) => void;
 const eventListeners = new Map<string, Set<EventCallback<unknown>>>();
 
+const ALL_APP_EVENTS: AppEvent['type'][] = [
+  'note_created',
+  'note_updated',
+  'note_deleted',
+  'widget_added',
+  'widget_moved',
+  'widget_resized',
+  'widget_removed',
+  'grid_layout_changed',
+  'font_settings_changed',
+  'breakpoint_changed',
+  'locale_settings_changed',
+  'settings_changed',
+  'markdown_parsed',
+  'error',
+];
+
+function unwrapAppEventPayload(eventName: string, rawPayload: unknown): unknown {
+  if (
+    rawPayload !== null &&
+    typeof rawPayload === 'object' &&
+    'type' in rawPayload &&
+    'payload' in rawPayload &&
+    (rawPayload as { type: unknown }).type === eventName
+  ) {
+    return (rawPayload as { payload: unknown }).payload;
+  }
+  return rawPayload;
+}
+
 export function listen<T extends AppEvent['type']>(
   event: T,
-  callback: EventCallback<Extract<AppEvent, { type: T }>['payload']>
+  callback: EventCallback<Extract<AppEvent, { type: T }>['payload']>,
 ): () => void {
   const key = event as string;
   if (!eventListeners.has(key)) {
@@ -201,40 +237,59 @@ export function listen<T extends AppEvent['type']>(
   }
   eventListeners.get(key)!.add(callback as EventCallback<unknown>);
 
-  // Return unsubscribe function
   return () => {
     eventListeners.get(key)?.delete(callback as EventCallback<unknown>);
   };
 }
 
-// Initialize Tauri event listeners
-let initialized = false;
-export async function initializeEventListeners(): Promise<void> {
-  if (initialized) return;
-  initialized = true;
+let activeBridgeCount = 0;
+let bridgeUnlistens: Array<() => void> = [];
+let bridgeInitPromise: Promise<void> | null = null;
 
-  const events: AppEvent['type'][] = [
-    'note_created',
-    'note_updated',
-    'note_deleted',
-    'widget_added',
-    'widget_moved',
-    'widget_resized',
-    'widget_removed',
-    'grid_layout_changed',
-    'font_settings_changed',
-    'breakpoint_changed',
-    'locale_settings_changed',
-    'markdown_parsed',
-    'error',
-  ];
+/**
+ * Subscribe once to all Rust `AppEvent` channels through `@tauri-apps/api/event`.
+ * Returns a dispose callback so callers (and test lifecycles) can tear down
+ * cleanly without leaving stale listeners across remounts or mock resets.
+ */
+export async function initializeEventListeners(): Promise<() => void> {
+  activeBridgeCount += 1;
 
-  for (const event of events) {
-    await tauriListen(event, (e) => {
-      const listeners = eventListeners.get(event);
-      if (listeners) {
-        listeners.forEach((callback) => callback(e.payload));
-      }
-    });
+  if (!bridgeInitPromise) {
+    bridgeInitPromise = Promise.all(
+      ALL_APP_EVENTS.map((event) =>
+        tauriListen(event, (e) => {
+          const unwrapped = unwrapAppEventPayload(event, e.payload);
+          const listeners = eventListeners.get(event);
+          if (listeners) {
+            listeners.forEach((callback) => callback(unwrapped));
+          }
+        }),
+      ),
+    )
+      .then((unsubs) => {
+        if (activeBridgeCount === 0) {
+          unsubs.forEach((u) => u());
+        } else {
+          bridgeUnlistens = unsubs;
+        }
+      })
+      .catch((err) => {
+        bridgeInitPromise = null;
+        throw err;
+      });
   }
+
+  await bridgeInitPromise;
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    activeBridgeCount = Math.max(0, activeBridgeCount - 1);
+    if (activeBridgeCount === 0) {
+      bridgeUnlistens.forEach((u) => u());
+      bridgeUnlistens = [];
+      bridgeInitPromise = null;
+    }
+  };
 }

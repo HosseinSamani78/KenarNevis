@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parseMarkdown, getFontSettings } from '../../api/tauri';
-import type { FontSettings, ParseMarkdownRequest } from '../../types/ipc';
-import { useI18n } from '../../i18n/context';
+import { getFontSettings, parseMarkdown } from '../../api/tauri';
+import type { FontSettings, Note, ParseMarkdownRequest } from '../../types/ipc';
+import { useI18n } from '../../i18n/useI18n';
+import { applyAutoBidiBlocks } from './bidiHelpers';
+import { stripUnsafeTags } from '../../utils/html';
 
-/**
- * Matches a YAML frontmatter block at the very start of the document:
- *   ---\n<yaml>\n---
- */
-const FRONTMATTER_REGEX = /^---\s*\n([\s\S]*?)\n---\s*\n/;
+const FRONTMATTER_REGEX = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
+const MARKDOWN_EXTENSIONS = ['tables', 'footnotes', 'strikethrough', 'tasklist', 'math'];
 
 type EditorView = 'split' | 'edit' | 'preview';
 type TextDirection = 'ltr' | 'rtl' | 'auto';
@@ -15,64 +14,62 @@ type TextDirection = 'ltr' | 'rtl' | 'auto';
 const DEFAULT_CONTENT = `# Welcome to KenarNevis
 
 Write markdown here. The preview updates live.
-
-Try mixing directions:
-
-- English (LTR) text
-- متن فارسی (RTL) text
-- Mixed: سلام hello мир
-
-## Frontmatter
-
-Start a document with \`---\` to edit YAML frontmatter:
-
-\`\`\`yaml
----
-title: My Note
-tags: [draft, persian]
----
-\`\`\`
-
-## Math and callouts
-
-Inline math: \\( E = mc^2 \\)
-
-> [!note]
-> This is a callout block.
 `;
 
 export interface MarkdownEditorProps {
   className?: string;
+  note?: Note | null;
   initialContent?: string;
+  fontSettings?: FontSettings;
+  onSaveContent?: (content: string) => void;
 }
 
 export default function MarkdownEditor({
   className,
+  note,
   initialContent,
+  fontSettings: fontSettingsProp,
+  onSaveContent,
 }: MarkdownEditorProps = {}) {
   const { t } = useI18n();
-  const [content, setContent] = useState(initialContent ?? DEFAULT_CONTENT);
-  const [preview, setPreview] = useState('');
-  const [fontSettings, setFontSettings] = useState<FontSettings | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const seedContent = note?.content ?? initialContent ?? DEFAULT_CONTENT;
+  const [content, setContent] = useState(seedContent);
+  const [previewHtml, setPreviewHtml] = useState('');
+  const [loadedFontSettings, setLoadedFontSettings] = useState<FontSettings | null>(null);
+  const [isLoading, setIsLoading] = useState(!fontSettingsProp);
   const [view, setView] = useState<EditorView>('split');
-  const [dir, setDir] = useState<TextDirection>('ltr');
-  const [hasFrontmatter, setHasFrontmatter] = useState(false);
+  const [dir, setDir] = useState<TextDirection>(() =>
+    note?.frontmatter?.rtl === true ? 'rtl' : 'auto',
+  );
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearDebounce = () => {
-    clearTimeout(debounceTimer.current ?? undefined);
-    debounceTimer.current = null;
-  };
-
-  // Load font settings from the backend and apply them to the editor.
+  const parseSeqRef = useRef(0);
+  const initialContentRef = useRef(seedContent);
+  const errorMessage = t('error-generic');
+  const errorMessageRef = useRef(errorMessage);
   useEffect(() => {
+    errorMessageRef.current = errorMessage;
+  }, [errorMessage]);
+
+  const fontSettings = fontSettingsProp ?? loadedFontSettings;
+  const hasFrontmatter = useMemo(() => FRONTMATTER_REGEX.test(content), [content]);
+
+  const clearDebounce = useCallback(() => {
+    if (debounceTimer.current !== null) {
+      clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
+    }
+  }, []);
+
+  // Load fallback global font settings only when no fontSettings prop was supplied.
+  useEffect(() => {
+    if (fontSettingsProp) return;
     let mounted = true;
     getFontSettings()
       .then((settings) => {
         if (mounted) {
-          setFontSettings(settings);
+          setLoadedFontSettings(settings);
           setIsLoading(false);
         }
       })
@@ -83,120 +80,131 @@ export default function MarkdownEditor({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [fontSettingsProp]);
 
-  // Detect frontmatter whenever content changes.
-  useEffect(() => {
-    setHasFrontmatter(FRONTMATTER_REGEX.test(content));
-  }, [content]);
-
-  // Debounced markdown parse -> preview.
-  const parse = useCallback(async (value: string) => {
+  const runParse = useCallback(async (value: string) => {
+    const seq = ++parseSeqRef.current;
     const request: ParseMarkdownRequest = {
       content: value,
-      extensions: ['tables', 'footnotes', 'strikethrough', 'tasklist', 'math'],
+      extensions: MARKDOWN_EXTENSIONS,
     };
     try {
       const response = await parseMarkdown(request);
-      setPreview(response.html);
+      if (seq === parseSeqRef.current) {
+        setPreviewHtml(stripUnsafeTags(response.html));
+      }
     } catch (err) {
       console.error('Failed to parse markdown:', err);
-      setPreview(`<p class="editor-error">${t('error-generic')}</p>`);
+      if (seq === parseSeqRef.current) {
+        setPreviewHtml(`<p class="editor-error">${errorMessageRef.current}</p>`);
+      }
     }
-  }, [t]);
+  }, []);
+
+  // Initial asynchronous parse on mount (edits are parsed via debounced handlers).
+  useEffect(() => {
+    let active = true;
+    const seq = ++parseSeqRef.current;
+    parseMarkdown({
+      content: initialContentRef.current,
+      extensions: MARKDOWN_EXTENSIONS,
+    })
+      .then((response) => {
+        if (active && seq === parseSeqRef.current) {
+          setPreviewHtml(stripUnsafeTags(response.html));
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to parse initial markdown:', err);
+        if (active && seq === parseSeqRef.current) {
+          setPreviewHtml(`<p class="editor-error">${errorMessageRef.current}</p>`);
+        }
+      });
+    return () => {
+      active = false;
+      clearDebounce();
+    };
+  }, [clearDebounce]);
+
+  const scheduleParseAndSave = useCallback(
+    (next: string) => {
+      clearDebounce();
+      debounceTimer.current = setTimeout(() => {
+        runParse(next);
+        onSaveContent?.(next);
+      }, 150);
+    },
+    [clearDebounce, runParse, onSaveContent],
+  );
 
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      setContent(e.target.value);
-      clearDebounce();
-      debounceTimer.current = setTimeout(() => parse(e.target.value), 150);
+      const next = e.target.value;
+      setContent(next);
+      scheduleParseAndSave(next);
     },
-    [parse]
+    [scheduleParseAndSave],
   );
-
-  // Initial parse on mount.
-  useEffect(() => {
-    parse(content);
-  }, [parse, content]);
-
-  // Unmount cleanup.
-  useEffect(() => {
-    return clearDebounce;
-  }, []);
-
-  const editorStyle = useMemo(() => {
-    if (!fontSettings) return {};
-    return {
-      fontFamily: fontSettings.family,
-      fontSize: `${fontSettings.size}px`,
-      fontWeight: String(fontSettings.weight),
-      lineHeight: String(fontSettings.line_height),
-      letterSpacing: `${fontSettings.letter_spacing}px`,
-    } as React.CSSProperties;
-  }, [fontSettings]);
-
-  const previewStyle = useMemo(() => {
-    if (!fontSettings) return {};
-    return {
-      fontFamily: fontSettings.family,
-      fontSize: `${fontSettings.size}px`,
-      fontWeight: String(fontSettings.weight),
-      lineHeight: String(fontSettings.line_height),
-      letterSpacing: `${fontSettings.letter_spacing}px`,
-    } as React.CSSProperties;
-  }, [fontSettings]);
-
-  const handleDirChange = (next: TextDirection) => {
-    setDir(next);
-    textareaRef.current?.setAttribute('dir', next === 'auto' ? '' : next);
-  };
-
-  const handleViewChange = (next: EditorView) => setView(next);
 
   const handleInsertFrontmatter = useCallback(() => {
     if (hasFrontmatter) return;
     const fm = '---\ntitle:\ntags: []\n---\n\n';
     const next = fm + content;
     setContent(next);
-    clearDebounce();
-    debounceTimer.current = setTimeout(() => parse(next), 150);
+    scheduleParseAndSave(next);
     textareaRef.current?.focus();
-  }, [content, hasFrontmatter, parse]);
+  }, [content, hasFrontmatter, scheduleParseAndSave]);
 
-  const isRtl =
-    dir === 'rtl' ||
-    (dir === 'auto' && /[\u0600-\u06FF]/.test(content));
+  const typographyStyle = useMemo<React.CSSProperties>(() => {
+    if (!fontSettings) return {};
+    return {
+      fontFamily: `"${fontSettings.family}", "${fontSettings.fallback_family}", system-ui, sans-serif`,
+      fontSize: `${fontSettings.size}px`,
+      fontWeight: fontSettings.weight,
+      lineHeight: fontSettings.line_height,
+      letterSpacing: `${fontSettings.letter_spacing}px`,
+    };
+  }, [fontSettings]);
+
+  const renderedPreviewHtml = useMemo(
+    () => (dir === 'auto' ? applyAutoBidiBlocks(previewHtml) : previewHtml),
+    [dir, previewHtml],
+  );
 
   return (
-    <section className={`editor ${className ?? ''}`} dir="ltr">
+    <section className={`editor ${className ?? ''}`}>
       <div className="editor-toolbar">
         <label className="editor-label">{t('editor-title')}</label>
         <div className="editor-actions">
           <button
+            type="button"
             className={`editor-btn ${view === 'split' ? 'active' : ''}`}
-            onClick={() => handleViewChange('split')}
+            onClick={() => setView('split')}
             aria-pressed={view === 'split'}
             title={t('editor-view-split')}
           >
             {t('editor-view-split')}
           </button>
           <button
+            type="button"
             className={`editor-btn ${view === 'edit' ? 'active' : ''}`}
-            onClick={() => handleViewChange('edit')}
+            onClick={() => setView('edit')}
             aria-pressed={view === 'edit'}
             title={t('editor-view-edit')}
           >
             {t('editor-view-edit')}
           </button>
           <button
+            type="button"
             className={`editor-btn ${view === 'preview' ? 'active' : ''}`}
-            onClick={() => handleViewChange('preview')}
+            onClick={() => setView('preview')}
             aria-pressed={view === 'preview'}
             title={t('editor-view-preview')}
           >
             {t('editor-view-preview')}
           </button>
           <button
+            type="button"
             className="editor-btn"
             onClick={handleInsertFrontmatter}
             disabled={hasFrontmatter}
@@ -207,7 +215,7 @@ export default function MarkdownEditor({
           <select
             className="editor-select"
             value={dir}
-            onChange={(e) => handleDirChange(e.target.value as TextDirection)}
+            onChange={(e) => setDir(e.target.value as TextDirection)}
             aria-label={t('editor-direction')}
           >
             <option value="ltr">{t('editor-dir-ltr')}</option>
@@ -237,7 +245,7 @@ export default function MarkdownEditor({
               onChange={handleChange}
               spellCheck={false}
               wrap="soft"
-              style={editorStyle}
+              style={typographyStyle}
               placeholder={t('editor-placeholder')}
             />
           </div>
@@ -248,9 +256,9 @@ export default function MarkdownEditor({
             <div className="editor-pane-header">{t('editor-preview')}</div>
             <div
               className="editor-preview"
-              dir={isRtl ? 'rtl' : 'ltr'}
-              style={previewStyle}
-              dangerouslySetInnerHTML={{ __html: preview }}
+              dir={dir}
+              style={typographyStyle}
+              dangerouslySetInnerHTML={{ __html: renderedPreviewHtml }}
             />
           </div>
         )}

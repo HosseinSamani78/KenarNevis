@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef } from 'react';
-import { useI18n } from '../../i18n/context';
+import { useI18n } from '../../i18n/useI18n';
 import './Modal.css';
 
 interface ModalProps {
@@ -27,7 +27,10 @@ export default function Modal({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
     },
     [onClose],
   );
@@ -39,7 +42,7 @@ export default function Modal({
     [onClose],
   );
 
-  // Focus the modal container on open so it's screen-reader reachable.
+  // Focus the modal container on open so keyboard/screen-reader navigation starts inside.
   useEffect(() => {
     if (!isOpen || !modalRef.current) return;
     modalRef.current.focus();
@@ -53,7 +56,6 @@ export default function Modal({
       onClick={handleBackdropClick}
       onKeyDown={handleKeyDown}
       role="presentation"
-      aria-hidden="true"
     >
       <div
         ref={modalRef}

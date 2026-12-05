@@ -17,8 +17,8 @@ export interface Widget {
   id: string; // UUID
   note_id: string; // UUID
   widget_type: WidgetType;
-  coordinates: GridCoordinates;
-  fragment_id?: string;
+  coordinates: Record<string, GridCoordinates>;
+  fragment_id?: string | null;
   created_at: string; // ISO 8601
   updated_at: string; // ISO 8601
 }
@@ -30,7 +30,7 @@ export interface Note {
   frontmatter: Record<string, unknown>;
   created_at: string;
   updated_at: string;
-  file_path?: string;
+  file_path?: string | null;
 }
 
 export interface FontSettings {
@@ -42,6 +42,7 @@ export interface FontSettings {
   letter_spacing: number;
   rtl_override: boolean;
 }
+
 export interface AppSettings {
   schema_version: number;
   font_settings: FontSettings;
@@ -53,12 +54,21 @@ export interface GridLayout {
   breakpoint: Breakpoint;
   widgets: Widget[];
 }
+
+export interface GridLayoutSidecar {
+  note_id: string; // UUID
+  schema_version: number;
+  layouts: Record<string, WidgetCoordinates[]>;
+  updated_at: string; // ISO 8601
+}
+
 export interface WidgetCoordinates {
   widget_id: string;
   widget_type: WidgetType;
   coordinates: GridCoordinates;
   fragment_id?: string | null;
 }
+
 export type AppEvent =
   | { type: 'note_created'; payload: Note }
   | { type: 'note_updated'; payload: Note }
@@ -74,10 +84,51 @@ export type AppEvent =
   | { type: 'settings_changed'; payload: AppSettings }
   | { type: 'markdown_parsed'; payload: ParseMarkdownResponse }
   | { type: 'error'; payload: { message: string } };
+
+export type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
+
+export interface SourcePosition {
+  start: number;
+  end: number;
+  line: number;
+  column: number;
+}
+
+export interface MathBlock {
+  display: boolean;
+  latex: string;
+  position?: SourcePosition | null;
+}
+
+export interface MermaidBlock {
+  code: string;
+  position?: SourcePosition | null;
+}
+
+export interface CalloutBlock {
+  kind: CalloutKind;
+  title?: string | null;
+  content: string;
+  position?: SourcePosition | null;
+}
+
+export interface AstMetadata {
+  word_count: number;
+  heading_count: number;
+  link_count: number;
+  image_count: number;
+  code_block_count: number;
+  table_count: number;
+}
+
 export interface ParseMarkdownResponse {
   html: string;
   frontmatter: Record<string, unknown>;
   headings: HeadingInfo[];
+  math_blocks: MathBlock[];
+  mermaid_blocks: MermaidBlock[];
+  callout_blocks: CalloutBlock[];
+  ast_metadata: AstMetadata;
 }
 
 export interface HeadingInfo {
@@ -90,19 +141,20 @@ export interface HeadingInfo {
 export interface CreateNoteRequest {
   title: string;
   content: string;
-  frontmatter?: Record<string, unknown>;
+  frontmatter?: Record<string, unknown> | null;
 }
 
 export interface UpdateNoteRequest {
   id: string;
-  title?: string;
-  content?: string;
-  frontmatter?: Record<string, unknown>;
+  title?: string | null;
+  content?: string | null;
+  frontmatter?: Record<string, unknown> | null;
 }
 
 export interface DeleteNoteRequest {
   id: string;
 }
+
 export interface MoveWidgetRequest {
   widget_id: string;
   breakpoint: string;
@@ -120,21 +172,17 @@ export interface AddWidgetRequest {
   widget_type: WidgetType;
   breakpoint: string;
   coordinates: GridCoordinates;
-  fragment_id?: string;
+  fragment_id?: string | null;
 }
 
 export interface RemoveWidgetRequest {
   widget_id: string;
 }
+
 export interface SaveGridLayoutRequest {
   note_id: string;
   breakpoint: string;
-  widgets: Array<{
-    widget_id: string;
-    widget_type: WidgetType;
-    coordinates: GridCoordinates;
-    fragment_id?: string | null;
-  }>;
+  widgets: WidgetCoordinates[];
 }
 
 export interface LoadGridLayoutRequest {
@@ -147,6 +195,7 @@ export interface RecalculateGridRequest {
   from_breakpoint: string;
   to_breakpoint: string;
 }
+
 export interface UpdateFontSettingsRequest {
   settings: FontSettings;
 }
@@ -158,7 +207,7 @@ export interface FontInfo {
   family: string;
   weight: number;
   style: FontStyle;
-  path?: string;
+  path?: string | null;
 }
 
 export interface ShapeTextRequest {
@@ -168,8 +217,8 @@ export interface ShapeTextRequest {
   font_weight: number;
   font_style: FontStyle;
   fallback_families: string[];
-  rtl_override?: boolean;
-  language?: string;
+  rtl_override?: boolean | null;
+  language?: string | null;
 }
 
 export interface GlyphInfo {
@@ -251,11 +300,11 @@ export type CalendarSystem = 'gregorian' | 'jalali';
 
 export interface LocaleSettings {
   locale: Locale;
-  numeralSystem: NumeralSystem;
-  calendarSystem: CalendarSystem;
+  numeral_system: NumeralSystem;
+  calendar_system: CalendarSystem;
 }
 
-export interface GetLocaleSettingsRequest {}
+export type GetLocaleSettingsRequest = Record<string, never>;
 
 export interface UpdateLocaleSettingsRequest {
   settings: LocaleSettings;
@@ -263,13 +312,13 @@ export interface UpdateLocaleSettingsRequest {
 
 export interface LocaleSettingsResponse {
   locale: Locale;
-  numeralSystem: NumeralSystem;
-  calendarSystem: CalendarSystem;
+  numeral_system: NumeralSystem;
+  calendar_system: CalendarSystem;
 }
 
 export interface FormatDateRequest {
   timestamp: number;
-  format?: string;
+  format?: string | null;
 }
 
 export interface FormatDateResponse {
@@ -285,6 +334,7 @@ export interface TranslateRequest {
 export interface TranslateResponse {
   value: string;
 }
+
 // File I/O command types
 export interface ReadFileRequest {
   path: string;

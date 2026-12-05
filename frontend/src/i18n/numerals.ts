@@ -3,28 +3,40 @@
  * Converts between Latin (Western) and Arabic-Indic (Eastern Arabic) numerals
  */
 
-export type NumeralSystem = 'latin' | 'arabic-indic';
+import type { NumeralSystem } from '../types/ipc';
+
+export type { NumeralSystem };
 
 /**
- * Convert Western (Latin) numerals to Arabic-Indic numerals
+ * Convert Western (Latin) and Eastern Arabic (٠–٩) numerals to Persian
+ * Arabic-Indic numerals (U+06F0–U+06F9), matching Rust's localization module.
  */
 export function toArabicIndicNumerals(input: string): string {
-  return input.replace(/[0-9]/g, (digit) => {
-    const code = digit.charCodeAt(0);
-    // Arabic-Indic numerals start at U+0660 (۰)
-    return String.fromCharCode(0x0660 + (code - 0x0030));
-  });
+  return input
+    .replace(/[0-9]/g, (digit) => {
+      const code = digit.charCodeAt(0);
+      return String.fromCharCode(0x06f0 + (code - 0x0030));
+    })
+    .replace(/[٠-٩]/g, (digit) => {
+      const code = digit.charCodeAt(0);
+      return String.fromCharCode(0x06f0 + (code - 0x0660));
+    });
 }
 
 /**
- * Convert Arabic-Indic numerals to Western (Latin) numerals
+ * Convert Arabic-Indic numerals (both U+06F0–U+06F9 and U+0660–U+0669)
+ * to Western (Latin) numerals.
  */
 export function toLatinNumerals(input: string): string {
-  return input.replace(/[۰-۹]/g, (digit) => {
-    const code = digit.charCodeAt(0);
-    // Latin numerals start at U+0030 (0)
-    return String.fromCharCode(0x0030 + (code - 0x0660));
-  });
+  return input
+    .replace(/[۰-۹]/g, (digit) => {
+      const code = digit.charCodeAt(0);
+      return String.fromCharCode(0x0030 + (code - 0x06f0));
+    })
+    .replace(/[٠-٩]/g, (digit) => {
+      const code = digit.charCodeAt(0);
+      return String.fromCharCode(0x0030 + (code - 0x0660));
+    });
 }
 
 /**
