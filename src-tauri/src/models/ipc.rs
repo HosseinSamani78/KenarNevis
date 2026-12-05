@@ -212,6 +212,7 @@ pub struct AppState {
     pub current_breakpoint: std::sync::RwLock<Breakpoint>,
     pub locale_settings: std::sync::RwLock<LocaleSettings>,
     pub app_settings: std::sync::RwLock<AppSettings>,
+    pub localization: crate::models::localization::LocalizationManager,
 }
 
 impl Default for AppState {
@@ -241,15 +242,37 @@ impl Default for AppState {
             }),
             locale_settings: std::sync::RwLock::new(LocaleSettings::default()),
             app_settings: std::sync::RwLock::new(AppSettings::default()),
+            localization: crate::models::localization::LocalizationManager::default(),
         }
     }
 }
 
-/// Load bundled fonts into the registry
+/// Load bundled SIL OFL-1.1 fonts into the registry.
 fn load_bundled_fonts(registry: &crate::font::FontRegistry) {
-    // Note: In production, these would be loaded from tauri resources
-    // For now, we skip embedded fonts and rely on system fonts
-    // TODO: Add include_bytes! for bundled fonts when added to resources
+    let bundled: [(&str, u16, &[u8]); 3] = [
+        (
+            "Vazirmatn",
+            400,
+            include_bytes!("../../fonts/Vazirmatn-Variable.ttf"),
+        ),
+        (
+            "Noto Nastaliq Urdu",
+            400,
+            include_bytes!("../../fonts/NotoNastaliqUrdu-Regular.ttf"),
+        ),
+        (
+            "Noto Sans",
+            400,
+            include_bytes!("../../fonts/NotoSans-Regular.ttf"),
+        ),
+    ];
+
+    for (family, weight, bytes) in bundled {
+        if let Err(e) = registry.load_font(family, weight, FontStyle::Normal, bytes.to_vec(), None)
+        {
+            tracing::warn!("failed to load bundled font {family}: {e}");
+        }
+    }
 }
 
 // ===== Grid Layout & Persistence =====
@@ -438,6 +461,18 @@ pub struct FormatDateRequest {
 pub struct FormatDateResponse {
     pub formatted: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateRequest {
+    pub key: String,
+    pub locale: Option<Locale>,
+    pub args: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateResponse {
+    pub value: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseMarkdownRequest {
     pub content: String,
@@ -475,7 +510,7 @@ pub struct CalloutBlock {
     pub position: Option<SourcePosition>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CalloutKind {
     Note,

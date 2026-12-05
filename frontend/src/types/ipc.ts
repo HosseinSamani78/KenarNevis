@@ -275,6 +275,16 @@ export interface FormatDateRequest {
 export interface FormatDateResponse {
   formatted: string;
 }
+
+export interface TranslateRequest {
+  key: string;
+  locale?: Locale | null;
+  args?: Record<string, string> | null;
+}
+
+export interface TranslateResponse {
+  value: string;
+}
 // File I/O command types
 export interface ReadFileRequest {
   path: string;

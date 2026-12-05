@@ -1,7 +1,7 @@
-use fluent_bundle::{FluentBundle, FluentResource};
+use fluent_bundle::FluentResource;
+use fluent_bundle::concurrent::FluentBundle;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Arc;
 use unic_langid::LanguageIdentifier;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Hash)]
@@ -30,10 +30,11 @@ impl Locale {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum NumeralSystem {
     #[default]
     Latin,
+    #[serde(alias = "arabicindic")]
     ArabicIndic,
 }
 
@@ -45,21 +46,11 @@ pub enum CalendarSystem {
     Jalali,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct LocaleSettings {
     pub locale: Locale,
     pub numeral_system: NumeralSystem,
     pub calendar_system: CalendarSystem,
-}
-
-impl Default for LocaleSettings {
-    fn default() -> Self {
-        Self {
-            locale: Locale::default(),
-            numeral_system: NumeralSystem::default(),
-            calendar_system: CalendarSystem::default(),
-        }
-    }
 }
 
 impl LocaleSettings {
@@ -74,7 +65,7 @@ impl LocaleSettings {
 
 /// Fluent localization manager
 pub struct LocalizationManager {
-    bundles: HashMap<Locale, Arc<FluentBundle<FluentResource>>>,
+    bundles: HashMap<Locale, FluentBundle<FluentResource>>,
 }
 
 impl LocalizationManager {
@@ -85,26 +76,26 @@ impl LocalizationManager {
         let en_ftl = include_str!("../../locales/en.ftl");
         let en_res = FluentResource::try_new(en_ftl.to_string())
             .map_err(|e| format!("Failed to parse en.ftl: {:?}", e))?;
-        let mut en_bundle = FluentBundle::new(vec!["en-US".parse().unwrap()]);
+        let mut en_bundle = FluentBundle::new_concurrent(vec!["en-US".parse().unwrap()]);
         en_bundle
             .add_resource(en_res)
             .map_err(|e| format!("Failed to add en resource: {:?}", e))?;
-        bundles.insert(Locale::En, Arc::new(en_bundle));
+        bundles.insert(Locale::En, en_bundle);
 
         // Load Persian resources
         let fa_ftl = include_str!("../../locales/fa.ftl");
         let fa_res = FluentResource::try_new(fa_ftl.to_string())
             .map_err(|e| format!("Failed to parse fa.ftl: {:?}", e))?;
-        let mut fa_bundle = FluentBundle::new(vec!["fa-IR".parse().unwrap()]);
+        let mut fa_bundle = FluentBundle::new_concurrent(vec!["fa-IR".parse().unwrap()]);
         fa_bundle
             .add_resource(fa_res)
             .map_err(|e| format!("Failed to add fa resource: {:?}", e))?;
-        bundles.insert(Locale::Fa, Arc::new(fa_bundle));
+        bundles.insert(Locale::Fa, fa_bundle);
 
         Ok(Self { bundles })
     }
 
-    pub fn get_bundle(&self, locale: Locale) -> Option<&Arc<FluentBundle<FluentResource>>> {
+    pub fn get_bundle(&self, locale: Locale) -> Option<&FluentBundle<FluentResource>> {
         self.bundles.get(&locale)
     }
 
@@ -114,15 +105,14 @@ impl LocalizationManager {
         key: &str,
         args: Option<&fluent_bundle::FluentArgs>,
     ) -> String {
-        if let Some(bundle) = self.get_bundle(locale) {
-            if let Some(msg) = bundle.get_message(key) {
-                if let Some(pattern) = msg.value() {
-                    let mut errors = vec![];
-                    let formatted = bundle.format_pattern(pattern, args, &mut errors);
-                    if errors.is_empty() {
-                        return formatted.into_owned();
-                    }
-                }
+        if let Some(bundle) = self.get_bundle(locale)
+            && let Some(msg) = bundle.get_message(key)
+            && let Some(pattern) = msg.value()
+        {
+            let mut errors = vec![];
+            let formatted = bundle.format_pattern(pattern, args, &mut errors);
+            if errors.is_empty() {
+                return formatted.into_owned();
             }
         }
         // Fallback to key if not found

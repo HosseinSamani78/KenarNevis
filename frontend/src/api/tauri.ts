@@ -26,6 +26,8 @@ import type {
   LocaleSettingsResponse,
   FormatDateRequest,
   FormatDateResponse,
+  TranslateRequest,
+  TranslateResponse,
   // File I/O types
   ReadFileRequest,
   ReadFileResponse,
@@ -165,6 +167,10 @@ export async function updateLocaleSettings(request: { settings: LocaleSettings }
 
 export async function formatDate(request: FormatDateRequest): Promise<FormatDateResponse> {
   return invoke('format_date', { request });
+}
+
+export async function translate(request: TranslateRequest): Promise<TranslateResponse> {
+  return invoke('translate', { request });
 }
 // ===== File I/O =====
 

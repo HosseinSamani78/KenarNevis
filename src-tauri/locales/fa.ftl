@@ -101,10 +101,13 @@ error-invalid-input = ورودی نامعتبر
 # Dates
 date-today = امروز
 date-yesterday = دیروز
-date-days-ago = { $days -> [one] {#} روز پیش *[other] {#} روز پیش }
-date-format-short = { $date, datetime, date::short }
-date-format-long = { $date, datetime, date::long }
+date-days-ago = { $days ->
+    [one] { $days } روز پیش
+   *[other] { $days } روز پیش
+}
+date-format-short = { $date }
+date-format-long = { $date }
 
 # Time
-time-format-short = { $time, datetime, time::short }
-time-format-long = { $time, datetime, time::long }
+time-format-short = { $time }
+time-format-long = { $time }

@@ -1,7 +1,7 @@
 use crate::font::registry::{FontRegistry, FontStyle};
 use crate::models::ipc::*;
 use rustybuzz::{Direction, Face, Feature, Script, Tag, UnicodeBuffer, Variation, shape};
-use unicode_bidi::BidiInfo;
+use unicode_bidi::{BidiInfo, Level};
 use unicode_script::Script as UnicodeScript;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -120,35 +120,64 @@ pub struct FontFallbackResponse {
 
 fn detect_script(text: &str) -> UnicodeScript {
     use unicode_script::Script;
-    text.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(Script::from)
-        .max_by_key(|s| text.chars().filter(|c| Script::from(*c) == *s).count())
+    let mut counts: Vec<(Script, usize)> = Vec::new();
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let s = Script::from(ch);
+        if s == Script::Common || s == Script::Inherited {
+            continue;
+        }
+        if let Some((_, count)) = counts.iter_mut().find(|(existing, _)| *existing == s) {
+            *count += 1;
+        } else {
+            counts.push((s, 1));
+        }
+    }
+
+    counts
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(s, _)| s)
         .unwrap_or(Script::Common)
 }
 
-fn detect_scripts_in_text(text: &str) -> Vec<(UnicodeScript, &str)> {
+fn detect_scripts_in_text(text: &str) -> Vec<(UnicodeScript, usize, usize, &str)> {
     use unicode_script::Script;
+    if text.is_empty() {
+        return Vec::new();
+    }
+
     let mut runs = Vec::new();
-    let mut current_script = None;
-    let mut current_start = 0;
+    let mut current_script: Option<Script> = None;
+    let mut current_start = 0usize;
 
     for (i, c) in text.char_indices() {
         let script = Script::from(c);
         if script == Script::Common || script == Script::Inherited {
             continue;
         }
-        if current_script != Some(script) {
-            if let Some(s) = current_script {
-                runs.push((s, &text[current_start..i]));
+        match current_script {
+            None => {
+                // Keep leading neutral/whitespace attached to the first strong script run.
+                current_script = Some(script);
             }
-            current_script = Some(script);
-            current_start = i;
+            Some(prev) if prev != script => {
+                runs.push((prev, current_start, i, &text[current_start..i]));
+                current_script = Some(script);
+                current_start = i;
+            }
+            Some(_) => {}
         }
     }
+
     if let Some(s) = current_script {
-        runs.push((s, &text[current_start..]));
+        runs.push((s, current_start, text.len(), &text[current_start..]));
+    } else {
+        runs.push((Script::Common, 0, text.len(), text));
     }
+
     runs
 }
 
@@ -156,7 +185,7 @@ fn script_to_rustybuzz(script: UnicodeScript) -> Script {
     let tag_val = script.as_iso15924_tag();
     let tag_bytes = tag_val.to_be_bytes();
     let tag = Tag::from_bytes(&tag_bytes);
-    Script::from_iso15924_tag(tag).unwrap_or_else(|| rustybuzz::script::UNKNOWN)
+    Script::from_iso15924_tag(tag).unwrap_or(rustybuzz::script::UNKNOWN)
 }
 
 fn script_to_text_script(script: UnicodeScript) -> TextScript {
@@ -180,57 +209,91 @@ fn get_fallback_for_script(script: UnicodeScript) -> Vec<String> {
         UnicodeScript::Hebrew => vec!["Noto Sans Hebrew".to_string(), "Noto Sans".to_string()],
         UnicodeScript::Latin => vec![
             "Noto Sans".to_string(),
+            "Vazirmatn".to_string(),
             "DejaVu Sans".to_string(),
             "FreeSans".to_string(),
         ],
-        _ => vec!["Noto Sans".to_string(), "DejaVu Sans".to_string()],
+        _ => vec![
+            "Noto Sans".to_string(),
+            "Vazirmatn".to_string(),
+            "DejaVu Sans".to_string(),
+        ],
     }
 }
 
-fn select_font_for_script(
+fn select_font_for_run(
     registry: &FontRegistry,
     script: UnicodeScript,
-    request: &ShapeTextRequest,
+    run_text: &str,
+    primary_font: &str,
+    fallback_families: &[String],
+    weight: u16,
+    style: FontStyle,
 ) -> String {
-    let fallbacks = get_fallback_for_script(script);
+    let script_fallbacks = get_fallback_for_script(script);
+    let candidates = std::iter::once(primary_font)
+        .chain(fallback_families.iter().map(String::as_str))
+        .chain(script_fallbacks.iter().map(String::as_str));
 
-    for fam in &fallbacks {
-        if registry.has_font(fam) {
-            return fam.clone();
+    for cand in candidates {
+        if registry.supports_text(cand, weight, style, run_text) {
+            return cand.to_string();
         }
     }
 
-    request.font_family.clone()
+    // Last resort: any registered font covering the text, or any registered font.
+    let registered = registry.list_fonts();
+    if let Some(info) = registered
+        .iter()
+        .find(|info| registry.supports_text(&info.family, weight, style, run_text))
+    {
+        return info.family.clone();
+    }
+    if let Some(info) = registered
+        .iter()
+        .find(|info| info.family.eq_ignore_ascii_case(primary_font))
+    {
+        return info.family.clone();
+    }
+
+    script_fallbacks
+        .into_iter()
+        .find(|fam| registry.has_font(fam))
+        .unwrap_or_else(|| primary_font.to_string())
 }
 
 pub fn shape_text_internal(
     registry: &FontRegistry,
     request: &ShapeTextRequest,
 ) -> Result<ShapeTextResponse, String> {
-    let base_direction = if request.rtl_override.unwrap_or(true) {
-        Direction::RightToLeft
-    } else {
-        Direction::LeftToRight
+    if request.text.is_empty() {
+        return Ok(ShapeTextResponse {
+            runs: Vec::new(),
+            bounds: TextBounds {
+                width: 0.0,
+                height: 0.0,
+                ascender: 0.0,
+                descender: 0.0,
+                leading: 0.0,
+            },
+        });
+    }
+
+    let base_level = match request.rtl_override {
+        Some(true) => Some(Level::rtl()),
+        Some(false) => Some(Level::ltr()),
+        None => None,
     };
 
-    let bidi_info = BidiInfo::new(
-        &request.text,
-        Some(if base_direction == Direction::RightToLeft {
-            1.into()
-        } else {
-            0.into()
-        }),
-    );
+    let bidi_info = BidiInfo::new(&request.text, base_level);
 
     let mut all_runs = Vec::new();
     let mut total_advance = 0.0f32;
     let mut max_ascender = 0.0f32;
-    let mut max_descender = 0.0f32;
-    let mut line_gap = 0.0f32;
+    let mut min_descender = 0.0f32;
+    let mut max_line_gap = 0.0f32;
 
-    // Iterate over paragraphs and their visual runs
-    for paragraph in bidi_info.paragraphs.iter() {
-        // Use the full paragraph range
+    for paragraph in &bidi_info.paragraphs {
         let visual_runs = bidi_info.visual_runs(paragraph, paragraph.range.clone());
         for run in visual_runs.1 {
             let run_text = &request.text[run.clone()];
@@ -246,16 +309,24 @@ pub fn shape_text_internal(
             };
 
             let script = detect_script(run_text);
-            let font_family = select_font_for_script(registry, script, request);
+            let font_family = select_font_for_run(
+                registry,
+                script,
+                run_text,
+                &request.font_family,
+                &request.fallback_families,
+                request.font_weight,
+                request.font_style,
+            );
 
-            let font_data = registry
-                .get_font_data(&font_family)
+            let (resolved_family, font_data, metrics) = registry
+                .resolve_font(&font_family, request.font_weight, request.font_style)
                 .ok_or_else(|| format!("Font data not found: {}", font_family))?;
 
             let ttf_face = rustybuzz::ttf_parser::Face::parse(&font_data, 0)
                 .map_err(|e| format!("Font parse error: {:?}", e))?;
             let mut face = Face::from_face(ttf_face);
-            let ppem = (request.font_size * 64.0) as u16;
+            let ppem = (request.font_size * 64.0).clamp(1.0, u16::MAX as f32) as u16;
             face.set_pixels_per_em(Some((ppem, ppem)));
 
             if request.font_weight != 400 {
@@ -265,17 +336,17 @@ pub fn shape_text_internal(
                 }]);
             }
 
-            let metrics = registry
-                .get_metrics(&font_family, request.font_weight, &FontStyle::Normal)
-                .ok_or_else(|| format!("Font metrics not found: {}", font_family))?;
-
             let mut buffer = UnicodeBuffer::new();
             buffer.push_str(run_text);
             buffer.set_direction(direction);
             buffer.set_script(script_to_rustybuzz(script));
 
-            if let Some(lang) = &request.language {
-                buffer.set_language(lang.parse().unwrap());
+            if let Some(lang) = request.language.as_deref().filter(|l| !l.trim().is_empty()) {
+                if let Ok(parsed) = lang.parse() {
+                    buffer.set_language(parsed);
+                } else {
+                    buffer.guess_segment_properties();
+                }
             } else {
                 buffer.guess_segment_properties();
             }
@@ -310,16 +381,16 @@ pub fn shape_text_internal(
             all_runs.push(GlyphRun {
                 glyphs,
                 positions,
-                text_range: (0, run_text.len()),
+                text_range: (run.start, run.end),
                 direction: direction.into(),
                 script: script_to_text_script(script),
-                font_family: font_family.clone(),
+                font_family: resolved_family,
             });
 
             total_advance += run_width;
             max_ascender = max_ascender.max(metrics.ascender as f32 * scale);
-            max_descender = max_descender.max(metrics.descender as f32 * scale);
-            line_gap = metrics.line_gap as f32 * scale;
+            min_descender = min_descender.min(metrics.descender as f32 * scale);
+            max_line_gap = max_line_gap.max(metrics.line_gap as f32 * scale);
         }
     }
 
@@ -327,10 +398,10 @@ pub fn shape_text_internal(
         runs: all_runs,
         bounds: TextBounds {
             width: total_advance,
-            height: max_ascender - max_descender + line_gap,
+            height: max_ascender - min_descender + max_line_gap,
             ascender: max_ascender,
-            descender: max_descender,
-            leading: line_gap,
+            descender: min_descender,
+            leading: max_line_gap,
         },
     })
 }
@@ -344,7 +415,7 @@ pub fn measure_text_internal(
         font_family: request.font_family.clone(),
         font_size: request.font_size,
         font_weight: request.font_weight,
-        font_style: request.font_style.clone(),
+        font_style: request.font_style,
         fallback_families: vec![],
         rtl_override: None,
         language: None,
@@ -366,20 +437,20 @@ pub fn resolve_font_fallback_internal(
 ) -> Result<FontFallbackResponse, String> {
     let scripts = detect_scripts_in_text(&request.text);
     let mut runs = Vec::new();
-    let mut current_pos = 0;
 
-    for (script, text_range) in scripts {
-        let mut font_family = request.primary_font.clone();
-
-        if !registry.has_font(&font_family) {
-            font_family = get_fallback_for_script(script)
-                .into_iter()
-                .find(|fam| registry.has_font(fam))
-                .unwrap_or_else(|| "Noto Sans".to_string());
-        }
+    for (script, start, end, run_text) in scripts {
+        let font_family = select_font_for_run(
+            registry,
+            script,
+            run_text,
+            &request.primary_font,
+            &[],
+            request.font_weight,
+            FontStyle::Normal,
+        );
 
         runs.push(FallbackRun {
-            text_range: (current_pos, current_pos + text_range.len()),
+            text_range: (start, end),
             font_family,
             direction: if script == UnicodeScript::Arabic || script == UnicodeScript::Hebrew {
                 TextDirection::Rtl
@@ -388,8 +459,6 @@ pub fn resolve_font_fallback_internal(
             },
             script: script_to_text_script(script),
         });
-
-        current_pos += text_range.len();
     }
 
     Ok(FontFallbackResponse { runs })

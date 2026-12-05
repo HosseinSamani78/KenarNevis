@@ -56,8 +56,9 @@ manually synced to `frontend/src/types/ipc.ts` (TypeScript).
 | `set_breakpoint` | `Breakpoint` | `Breakpoint` | Emits `breakpoint_changed` + `grid_layout_changed` |
 | `parse_markdown` | `ParseMarkdownRequest` | `ParseMarkdownResponse` | |
 | `get_locale_settings` | — | `LocaleSettingsResponse` | |
-| `update_locale_settings` | `UpdateLocaleSettingsRequest` | `LocaleSettingsResponse` | Emits `locale_settings_changed` |
+| `update_locale_settings` | `UpdateLocaleSettingsRequest` | `LocaleSettingsResponse` | Emits `locale_settings_changed` + `settings_changed` |
 | `format_date` | `FormatDateRequest` | `FormatDateResponse` | |
+| `translate` | `TranslateRequest` | `TranslateResponse` | Fluent `en`/`fa` lookup |
 
 ### Events
 

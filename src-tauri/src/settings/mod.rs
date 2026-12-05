@@ -9,24 +9,20 @@
 //! `APP_SETTINGS_SCHEMA_VERSION`. Bump that constant when the shape or
 //! migration logic changes; old files are migrated forward transparently.
 
-use crate::models::{
-    APP_SETTINGS_SCHEMA_VERSION, AppSettings, Breakpoint, CalendarSystem, FontSettings, Locale,
-    LocaleSettings,
-};
-use serde::{Deserialize, Serialize};
+use crate::models::{APP_SETTINGS_SCHEMA_VERSION, AppSettings};
 use std::fs;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 /// Filename for the global settings file within the app data dir.
 const SETTINGS_FILE_NAME: &str = "settings.json";
 
 /// Resolve the full path to `settings.json` in the app data dir.
-pub fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn settings_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("app_data_dir: {e}"))?;
-    fs::create_dir_all(&dir).map_err(|e| format!("create app data dir: {e}"))?;
+    crate::persistence::ensure_dir(&dir)?;
     Ok(dir.join(SETTINGS_FILE_NAME))
 }
 
@@ -34,7 +30,7 @@ pub fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
 ///
 /// Returns `AppSettings::default()` if the file is missing or unparseable
 /// (first launch or corrupted config).
-pub fn load(app: &AppHandle) -> Result<AppSettings, String> {
+pub fn load<R: Runtime>(app: &AppHandle<R>) -> Result<AppSettings, String> {
     let path = settings_path(app)?;
     let content = match fs::read_to_string(&path) {
         Ok(c) => c,
@@ -51,7 +47,7 @@ pub fn load(app: &AppHandle) -> Result<AppSettings, String> {
 }
 
 /// Persist global settings to disk (atomic via temp file + rename).
-pub fn save(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+pub fn save<R: Runtime>(app: &AppHandle<R>, settings: &AppSettings) -> Result<(), String> {
     let path = settings_path(app)?;
     let mut out = settings.clone();
     out.schema_version = APP_SETTINGS_SCHEMA_VERSION;
@@ -59,11 +55,7 @@ pub fn save(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
     let json =
         serde_json::to_string_pretty(&out).map_err(|e| format!("serialize settings: {e}"))?;
 
-    // Atomic write: write to a temp file in the same dir, then rename.
-    let temp_path = path.with_extension("settings.json.tmp");
-    fs::write(&temp_path, json).map_err(|e| format!("write settings temp: {e}"))?;
-    fs::rename(&temp_path, &path).map_err(|e| format!("rename settings: {e}"))?;
-    Ok(())
+    crate::persistence::write_atomic(&path, json.as_bytes())
 }
 
 /// Migrate settings in place up to `APP_SETTINGS_SCHEMA_VERSION`.
@@ -90,6 +82,7 @@ pub fn migrate(settings: &mut AppSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{CalendarSystem, Locale};
 
     fn default_settings() -> AppSettings {
         AppSettings::default()

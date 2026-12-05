@@ -101,10 +101,13 @@ error-invalid-input = Invalid input
 # Dates
 date-today = Today
 date-yesterday = Yesterday
-date-days-ago = { $days -> [one] {#} day ago *[other] {#} days ago }
-date-format-short = { $date, datetime, date::short }
-date-format-long = { $date, datetime, date::long }
+date-days-ago = { $days ->
+    [one] { $days } day ago
+   *[other] { $days } days ago
+}
+date-format-short = { $date }
+date-format-long = { $date }
 
 # Time
-time-format-short = { $time, datetime, time::short }
-time-format-long = { $time, datetime, time::long }
+time-format-short = { $time }
+time-format-long = { $time }

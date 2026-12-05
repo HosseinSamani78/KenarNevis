@@ -1,55 +1,62 @@
 use crate::models::*;
+use crate::persistence;
+pub use crate::persistence::{read_sidecar, sidecar_path, write_sidecar};
 use crate::settings;
 use chrono::NaiveDate;
-use comrak::{ComrakOptions, ComrakParseOptions, ComrakRenderOptions, markdown_to_html};
+use comrak::{ComrakOptions, markdown_to_html};
 use jalali_calendar::JalaliDate;
-use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
-use tauri::{AppHandle, Emitter, Manager, State};
+use pulldown_cmark::{
+    BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, html,
+};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use uuid::Uuid;
 
 // ===== Helper Functions =====
 
-fn emit_event(app: &AppHandle, event: AppEvent) {
+fn emit_event<R: Runtime>(app: &AppHandle<R>, event: AppEvent) {
     let _ = app.emit(event.event_name(), &event);
 }
 
-/// Directory for per-note grid sidecar JSON files.
-fn sidecar_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+fn app_data_root<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| format!("app_data_dir: {e}"))?
-        .join("grids");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create grids dir: {e}"))?;
+        .map_err(|e| format!("app_data_dir: {e}"))?;
+    persistence::ensure_dir(&dir)?;
     Ok(dir)
 }
 
-pub fn sidecar_path(dir: &std::path::Path, note_id: Uuid) -> std::path::PathBuf {
-    dir.join(format!("{note_id}.json"))
+/// Directory for per-note grid sidecar JSON files.
+fn sidecar_dir<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
+    let dir = persistence::grids_dir(&app_data_root(app)?);
+    persistence::ensure_dir(&dir)?;
+    Ok(dir)
 }
 
-pub fn write_sidecar(dir: &std::path::Path, sidecar: &GridLayoutSidecar) -> Result<(), String> {
-    let path = sidecar_path(dir, sidecar.note_id);
-    let json =
-        serde_json::to_string_pretty(sidecar).map_err(|e| format!("serialize sidecar: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("write sidecar: {e}"))?;
-    Ok(())
+/// Synchronize the standalone `AppState` mirrors with the authoritative `AppSettings`.
+pub fn sync_app_settings_mirrors(state: &AppState, settings: &AppSettings) {
+    *state.app_settings.write().unwrap() = settings.clone();
+    *state.font_settings.write().unwrap() = settings.font_settings.clone();
+    *state.locale_settings.write().unwrap() = settings.locale_settings.clone();
+    *state.current_breakpoint.write().unwrap() = settings.current_breakpoint.clone();
 }
 
-pub fn read_sidecar(
-    dir: &std::path::Path,
-    note_id: Uuid,
-) -> Result<Option<GridLayoutSidecar>, String> {
-    let path = sidecar_path(dir, note_id);
-    match std::fs::read_to_string(&path) {
-        Ok(content) => {
-            let sidecar: GridLayoutSidecar =
-                serde_json::from_str(&content).map_err(|e| format!("parse sidecar: {e}"))?;
-            Ok(Some(sidecar))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("read sidecar: {e}")),
-    }
+fn commit_and_save_settings<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    mutate: impl FnOnce(&mut AppSettings),
+) -> Result<AppSettings, String> {
+    let snapshot = {
+        let mut app_settings = state.app_settings.write().unwrap();
+        mutate(&mut app_settings);
+        *state.font_settings.write().unwrap() = app_settings.font_settings.clone();
+        *state.locale_settings.write().unwrap() = app_settings.locale_settings.clone();
+        *state.current_breakpoint.write().unwrap() = app_settings.current_breakpoint.clone();
+        app_settings.clone()
+    };
+    settings::save(app, &snapshot)?;
+    emit_event(app, AppEvent::SettingsChanged(snapshot.clone()));
+    Ok(snapshot)
 }
 
 pub fn validate_grid_coordinates(
@@ -59,7 +66,15 @@ pub fn validate_grid_coordinates(
     exclude_id: Option<Uuid>,
     breakpoint_name: &str,
 ) -> Result<(), String> {
-    if coords.col_start + coords.col_span > breakpoint.column_count + 1 {
+    if coords.row_start < 1 || coords.col_start < 1 || coords.row_span < 1 || coords.col_span < 1 {
+        return Err("GridCoordinates must be 1-based with spans >= 1".to_string());
+    }
+
+    let end_col = coords
+        .col_start
+        .checked_add(coords.col_span)
+        .ok_or_else(|| "Widget coordinates overflow grid bounds".to_string())?;
+    if end_col > breakpoint.column_count + 1 {
         return Err(format!(
             "Widget exceeds grid columns: {} + {} > {}",
             coords.col_start, coords.col_span, breakpoint.column_count
@@ -74,27 +89,35 @@ pub fn validate_grid_coordinates(
         let Some(w_coords) = widget.get_coordinates(breakpoint_name) else {
             continue; // Widget doesn't have coordinates for this breakpoint
         };
-        let row_overlap = coords.row_start < w_coords.row_start + w_coords.row_span
-            && coords.row_start + coords.row_span > w_coords.row_start;
-        let col_overlap = coords.col_start < w_coords.col_start + w_coords.col_span
-            && coords.col_start + coords.col_span > w_coords.col_start;
-        if row_overlap && col_overlap {
+        if coords.overlaps(w_coords) {
             return Err("Widget overlaps with existing widget".to_string());
         }
     }
     Ok(())
 }
 
+fn resolve_breakpoint(state: &AppState, name: &str) -> Result<Breakpoint, String> {
+    let current = state.current_breakpoint.read().unwrap().clone();
+    if current.name == name {
+        return Ok(current);
+    }
+    Breakpoint::default_breakpoints()
+        .into_iter()
+        .find(|bp| bp.name == name)
+        .ok_or_else(|| format!("Breakpoint not found: {name}"))
+}
+
 // ===== Note Commands =====
 
 #[tauri::command]
-pub async fn create_note(
-    app: AppHandle,
+pub async fn create_note<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: CreateNoteRequest,
 ) -> Result<Note, String> {
+    let data_dir = app_data_root(&app)?;
     let now = chrono::Utc::now();
-    let note = Note {
+    let mut note = Note {
         id: Uuid::new_v4(),
         title: request.title,
         content: request.content,
@@ -103,6 +126,13 @@ pub async fn create_note(
         updated_at: now,
         file_path: None,
     };
+
+    let persisted_path = persistence::save_note(&data_dir, &mut note)?;
+    persistence::try_commit_changes(
+        &data_dir,
+        &[persisted_path.as_path()],
+        &format!("notes: create {} ({})", note.title, note.id),
+    );
 
     state.notes.write().unwrap().insert(note.id, note.clone());
     emit_event(&app, AppEvent::NoteCreated(note.clone()));
@@ -120,41 +150,68 @@ pub async fn list_notes(state: State<'_, AppState>) -> Result<Vec<Note>, String>
 }
 
 #[tauri::command]
-pub async fn update_note(
-    app: AppHandle,
+pub async fn update_note<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: UpdateNoteRequest,
 ) -> Result<Note, String> {
-    let mut notes = state.notes.write().unwrap();
-    let note = notes.get_mut(&request.id).ok_or("Note not found")?;
+    let data_dir = app_data_root(&app)?;
+    let mut updated = {
+        let notes = state.notes.read().unwrap();
+        notes.get(&request.id).cloned().ok_or("Note not found")?
+    };
 
     if let Some(title) = request.title {
-        note.title = title;
+        updated.title = title;
     }
     if let Some(content) = request.content {
-        note.content = content;
+        updated.content = content;
     }
     if let Some(frontmatter) = request.frontmatter {
-        note.frontmatter = frontmatter;
+        updated.frontmatter = frontmatter;
     }
-    note.updated_at = chrono::Utc::now();
+    updated.updated_at = chrono::Utc::now();
 
-    let updated = note.clone();
+    let persisted_path = persistence::save_note(&data_dir, &mut updated)?;
+    persistence::try_commit_changes(
+        &data_dir,
+        &[persisted_path.as_path()],
+        &format!("notes: update {} ({})", updated.title, updated.id),
+    );
+
+    state
+        .notes
+        .write()
+        .unwrap()
+        .insert(updated.id, updated.clone());
     emit_event(&app, AppEvent::NoteUpdated(updated.clone()));
     Ok(updated)
 }
 
 #[tauri::command]
-pub async fn delete_note(
-    app: AppHandle,
+pub async fn delete_note<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: DeleteNoteRequest,
 ) -> Result<(), String> {
+    let data_dir = app_data_root(&app)?;
     let removed = state.notes.write().unwrap().remove(&request.id);
-    if removed.is_some() {
+    if let Some(note) = removed {
         // Also remove associated widgets
         let mut widgets = state.widgets.write().unwrap();
         widgets.retain(|_, w| w.note_id != request.id);
+        drop(widgets);
+
+        let removed_paths =
+            persistence::delete_note_files(&data_dir, request.id, note.file_path.as_deref())?;
+        let removed_refs: Vec<&std::path::Path> =
+            removed_paths.iter().map(|p| p.as_path()).collect();
+        persistence::try_commit_changes(
+            &data_dir,
+            &removed_refs,
+            &format!("notes: delete {} ({})", note.title, request.id),
+        );
+
         emit_event(&app, AppEvent::NoteDeleted(request.id));
         Ok(())
     } else {
@@ -165,19 +222,18 @@ pub async fn delete_note(
 // ===== Widget Commands =====
 
 #[tauri::command]
-pub async fn add_widget(
-    app: AppHandle,
+pub async fn add_widget<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: AddWidgetRequest,
 ) -> Result<Widget, String> {
-    let mut widgets = state.widgets.write().unwrap();
-    let breakpoint = state.current_breakpoint.read().unwrap().clone();
-    let breakpoint_name = &request.breakpoint;
-
     // Check note exists
     if !state.notes.read().unwrap().contains_key(&request.note_id) {
         return Err("Note not found".to_string());
     }
+
+    let breakpoint = resolve_breakpoint(&state, &request.breakpoint)?;
+    let mut widgets = state.widgets.write().unwrap();
 
     let existing: Vec<Widget> = widgets.values().cloned().collect();
     validate_grid_coordinates(
@@ -185,7 +241,7 @@ pub async fn add_widget(
         &breakpoint,
         &existing,
         None,
-        breakpoint_name,
+        &request.breakpoint,
     )?;
 
     let now = chrono::Utc::now();
@@ -199,92 +255,88 @@ pub async fn add_widget(
         updated_at: now,
     };
 
-    widget.set_coordinates(breakpoint_name.clone(), request.coordinates);
+    widget.set_coordinates(request.breakpoint, request.coordinates);
 
     widgets.insert(widget.id, widget.clone());
+    drop(widgets);
     emit_event(&app, AppEvent::WidgetAdded(widget.clone()));
     Ok(widget)
 }
 
+fn update_widget_coordinates<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    widget_id: Uuid,
+    breakpoint_name: &str,
+    new_coordinates: GridCoordinates,
+    make_event: impl FnOnce(Uuid, GridCoordinates) -> AppEvent,
+) -> Result<Widget, String> {
+    let breakpoint = resolve_breakpoint(state, breakpoint_name)?;
+    let mut widgets = state.widgets.write().unwrap();
+
+    if !widgets.contains_key(&widget_id) {
+        return Err("Widget not found".to_string());
+    }
+
+    let existing: Vec<Widget> = widgets.values().cloned().collect();
+    validate_grid_coordinates(
+        &new_coordinates,
+        &breakpoint,
+        &existing,
+        Some(widget_id),
+        breakpoint_name,
+    )?;
+
+    let widget = widgets.get_mut(&widget_id).ok_or("Widget not found")?;
+    widget.set_coordinates(breakpoint_name.to_string(), new_coordinates.clone());
+    let updated = widget.clone();
+    drop(widgets);
+
+    emit_event(app, make_event(widget_id, new_coordinates));
+    Ok(updated)
+}
+
 #[tauri::command]
-pub async fn move_widget(
-    app: AppHandle,
+pub async fn move_widget<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: MoveWidgetRequest,
 ) -> Result<Widget, String> {
-    let new_coordinates = request.coordinates;
-    let widget_id = request.widget_id;
-    let breakpoint_name = &request.breakpoint;
-
-    let mut widgets = state.widgets.write().unwrap();
-    let breakpoint = state.current_breakpoint.read().unwrap().clone();
-
-    // Collect existing widgets before mutable borrow
-    let existing: Vec<Widget> = widgets.values().cloned().collect();
-    validate_grid_coordinates(
-        &new_coordinates,
-        &breakpoint,
-        &existing,
-        Some(widget_id),
-        breakpoint_name,
-    )?;
-
-    let widget = widgets.get_mut(&widget_id).ok_or("Widget not found")?;
-
-    widget.set_coordinates(breakpoint_name.clone(), new_coordinates.clone());
-
-    let updated = widget.clone();
-    emit_event(
+    update_widget_coordinates(
         &app,
-        AppEvent::WidgetMoved {
+        &state,
+        request.widget_id,
+        &request.breakpoint,
+        request.coordinates,
+        |widget_id, coordinates| AppEvent::WidgetMoved {
             widget_id,
-            coordinates: new_coordinates,
+            coordinates,
         },
-    );
-    Ok(updated)
+    )
 }
 
 #[tauri::command]
-pub async fn resize_widget(
-    app: AppHandle,
+pub async fn resize_widget<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: ResizeWidgetRequest,
 ) -> Result<Widget, String> {
-    let new_coordinates = request.coordinates;
-    let widget_id = request.widget_id;
-    let breakpoint_name = &request.breakpoint;
-
-    let mut widgets = state.widgets.write().unwrap();
-    let breakpoint = state.current_breakpoint.read().unwrap().clone();
-
-    // Collect existing widgets before mutable borrow
-    let existing: Vec<Widget> = widgets.values().cloned().collect();
-    validate_grid_coordinates(
-        &new_coordinates,
-        &breakpoint,
-        &existing,
-        Some(widget_id),
-        breakpoint_name,
-    )?;
-
-    let widget = widgets.get_mut(&widget_id).ok_or("Widget not found")?;
-
-    widget.set_coordinates(breakpoint_name.clone(), new_coordinates.clone());
-
-    let updated = widget.clone();
-    emit_event(
+    update_widget_coordinates(
         &app,
-        AppEvent::WidgetResized {
+        &state,
+        request.widget_id,
+        &request.breakpoint,
+        request.coordinates,
+        |widget_id, coordinates| AppEvent::WidgetResized {
             widget_id,
-            coordinates: new_coordinates,
+            coordinates,
         },
-    );
-    Ok(updated)
+    )
 }
 
 #[tauri::command]
-pub async fn remove_widget(
-    app: AppHandle,
+pub async fn remove_widget<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: RemoveWidgetRequest,
 ) -> Result<(), String> {
@@ -315,28 +367,54 @@ pub async fn get_grid_layout(state: State<'_, AppState>) -> Result<GridLayout, S
 // ===== Grid Persistence Commands =====
 
 #[tauri::command]
-pub async fn save_grid_layout(
-    app: AppHandle,
+pub async fn save_grid_layout<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: SaveGridLayoutRequest,
 ) -> Result<GridLayoutSidecar, String> {
+    let data_dir = app_data_root(&app)?;
     let grids_dir = sidecar_dir(&app)?;
-    let mut sidecar = GridLayoutSidecar::new(request.note_id);
+    let mut sidecar = read_sidecar(&grids_dir, request.note_id)?
+        .unwrap_or_else(|| GridLayoutSidecar::new(request.note_id));
     sidecar.set_layout(request.breakpoint.clone(), request.widgets.clone());
     write_sidecar(&grids_dir, &sidecar)?;
-    emit_event(
-        &app,
-        AppEvent::GridLayoutChanged(GridLayout {
-            breakpoint: state.current_breakpoint.read().unwrap().clone(),
-            widgets: state.widgets.read().unwrap().values().cloned().collect(),
-        }),
+
+    let saved_path = sidecar_path(&grids_dir, request.note_id);
+    persistence::try_commit_changes(
+        &data_dir,
+        &[saved_path.as_path()],
+        &format!("grids: save {} ({})", request.note_id, request.breakpoint),
     );
+
+    let all_widgets = {
+        let mut widgets_lock = state.widgets.write().unwrap();
+        let now = chrono::Utc::now();
+        for wc in &request.widgets {
+            let entry = widgets_lock.entry(wc.widget_id).or_insert_with(|| Widget {
+                id: wc.widget_id,
+                note_id: request.note_id,
+                widget_type: wc.widget_type.clone(),
+                coordinates: std::collections::HashMap::new(),
+                fragment_id: wc.fragment_id.clone(),
+                created_at: now,
+                updated_at: now,
+            });
+            entry.set_coordinates(request.breakpoint.clone(), wc.coordinates.clone());
+        }
+        widgets_lock.values().cloned().collect()
+    };
+
+    let layout = GridLayout {
+        breakpoint: state.current_breakpoint.read().unwrap().clone(),
+        widgets: all_widgets,
+    };
+    emit_event(&app, AppEvent::GridLayoutChanged(layout));
     Ok(sidecar)
 }
 
 #[tauri::command]
-pub async fn load_grid_layout(
-    app: AppHandle,
+pub async fn load_grid_layout<R: Runtime>(
+    app: AppHandle<R>,
     _state: State<'_, AppState>,
     request: LoadGridLayoutRequest,
 ) -> Result<Option<Vec<WidgetCoordinates>>, String> {
@@ -349,8 +427,8 @@ pub async fn load_grid_layout(
 }
 
 #[tauri::command]
-pub async fn recalculate_grid(
-    app: AppHandle,
+pub async fn recalculate_grid<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: RecalculateGridRequest,
 ) -> Result<GridLayout, String> {
@@ -365,10 +443,7 @@ pub async fn recalculate_grid(
         .collect();
 
     // Get the target breakpoint
-    let target_bp = Breakpoint::default_breakpoints()
-        .into_iter()
-        .find(|bp| bp.name == request.to_breakpoint)
-        .ok_or("Target breakpoint not found")?;
+    let target_bp = resolve_breakpoint(&state, &request.to_breakpoint)?;
 
     // Get source breakpoint layouts
     let source_layouts: Vec<WidgetCoordinates> = widgets
@@ -387,18 +462,24 @@ pub async fn recalculate_grid(
     // Run the responsive recalculation algorithm
     let recalculated = recalculate_layout(source_layouts, &target_bp);
 
-    // Update widget coordinates for the target breakpoint
-    let mut widgets_lock = state.widgets.write().unwrap();
-    for wc in &recalculated {
-        if let Some(widget) = widgets_lock.get_mut(&wc.widget_id) {
-            widget.set_coordinates(request.to_breakpoint.clone(), wc.coordinates.clone());
+    // Update widget coordinates for the target breakpoint, then drop lock before reading/emitting.
+    let all_widgets: Vec<Widget> = {
+        let mut widgets_lock = state.widgets.write().unwrap();
+        for wc in &recalculated {
+            if let Some(widget) = widgets_lock.get_mut(&wc.widget_id) {
+                widget.set_coordinates(request.to_breakpoint.clone(), wc.coordinates.clone());
+            }
         }
-    }
+        widgets_lock.values().cloned().collect()
+    };
 
-    // Emit updated layout
+    commit_and_save_settings(&app, &state, |s| {
+        s.current_breakpoint = target_bp.clone();
+    })?;
+
     let layout = GridLayout {
         breakpoint: target_bp.clone(),
-        widgets: state.widgets.read().unwrap().values().cloned().collect(),
+        widgets: all_widgets,
     };
     emit_event(&app, AppEvent::GridLayoutChanged(layout.clone()));
     emit_event(&app, AppEvent::BreakpointChanged(target_bp));
@@ -420,32 +501,27 @@ pub fn recalculate_layout(
             .then(a.coordinates.col_start.cmp(&b.coordinates.col_start))
     });
 
-    let mut placed = Vec::new();
-    let column_count = target_breakpoint.column_count;
+    let mut placed: Vec<WidgetCoordinates> = Vec::new();
+    let column_count = target_breakpoint.column_count.max(1);
 
     for widget in sorted {
         let mut best_position = None;
         let mut best_row = u32::MAX;
 
-        // Clamp col_span to target breakpoint's column count
-        let clamped_col_span = widget.coordinates.col_span.min(column_count);
+        // Clamp spans to valid 1-based bounds within the target breakpoint's column count
+        let clamped_col_span = widget.coordinates.col_span.clamp(1, column_count);
+        let row_span = widget.coordinates.row_span.max(1);
+        let max_col_start = column_count - clamped_col_span + 1;
 
         // Try to place at each valid column position, starting from row 1
-        for col_start in 1..=column_count.saturating_sub(clamped_col_span).max(1) {
+        for col_start in 1..=max_col_start {
             // Find the lowest row where this widget can fit at this column
             let mut row = 1;
             loop {
-                let test_coords = GridCoordinates::new(
-                    row,
-                    col_start,
-                    widget.coordinates.row_span,
-                    clamped_col_span,
-                );
+                let test_coords = GridCoordinates::new(row, col_start, row_span, clamped_col_span);
 
                 // Check collision with already placed widgets
-                let collides = placed
-                    .iter()
-                    .any(|p: &WidgetCoordinates| test_coords.overlaps(&p.coordinates));
+                let collides = placed.iter().any(|p| test_coords.overlaps(&p.coordinates));
 
                 if !collides {
                     if row < best_row {
@@ -464,12 +540,12 @@ pub fn recalculate_layout(
         }
 
         let final_coords = best_position.unwrap_or_else(|| {
-            GridCoordinates::new(
-                placed.len() as u32 + 1,
-                1,
-                widget.coordinates.row_span,
-                widget.coordinates.col_span.min(column_count),
-            )
+            let next_row = placed
+                .iter()
+                .map(|p| p.coordinates.end_row())
+                .max()
+                .unwrap_or(1);
+            GridCoordinates::new(next_row, 1, row_span, clamped_col_span)
         });
 
         placed.push(WidgetCoordinates {
@@ -491,20 +567,17 @@ pub async fn get_font_settings(state: State<'_, AppState>) -> Result<FontSetting
 }
 
 #[tauri::command]
-pub async fn update_font_settings(
-    app: AppHandle,
+pub async fn update_font_settings<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: UpdateFontSettingsRequest,
 ) -> Result<FontSettings, String> {
-    let mut app_settings = state.app_settings.write().unwrap();
-    app_settings.font_settings = request.settings.clone();
-    // Keep the legacy standalone field in sync.
-    *state.font_settings.write().unwrap() = app_settings.font_settings.clone();
-    drop(app_settings);
-    settings::save(&app, &state.app_settings.read().unwrap().clone())?;
+    commit_and_save_settings(&app, &state, |s| {
+        s.font_settings = request.settings.clone();
+    })?;
     emit_event(
         &app,
-        AppEvent::SettingsChanged(state.app_settings.read().unwrap().clone()),
+        AppEvent::FontSettingsChanged(request.settings.clone()),
     );
     Ok(request.settings)
 }
@@ -517,18 +590,12 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, Str
 
 /// Reset settings to defaults and persist.
 #[tauri::command]
-pub async fn reset_settings(
-    app: AppHandle,
+pub async fn reset_settings<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
     let defaults = AppSettings::default();
-    *state.app_settings.write().unwrap() = defaults.clone();
-    *state.font_settings.write().unwrap() = defaults.font_settings.clone();
-    *state.locale_settings.write().unwrap() = defaults.locale_settings.clone();
-    *state.current_breakpoint.write().unwrap() = defaults.current_breakpoint.clone();
-    settings::save(&app, &defaults)?;
-    emit_event(&app, AppEvent::SettingsChanged(defaults.clone()));
-    Ok(defaults)
+    commit_and_save_settings(&app, &state, |s| *s = defaults.clone())
 }
 
 // ===== Font Shaping Commands =====
@@ -554,9 +621,7 @@ pub async fn measure_text(
     request: MeasureTextRequest,
 ) -> Result<crate::font::shaping::MeasureTextResponse, String> {
     let registry = state.font_registry.read().unwrap();
-    Ok(crate::font::shaping::measure_text_internal(
-        &registry, &request,
-    )?)
+    crate::font::shaping::measure_text_internal(&registry, &request)
 }
 
 #[tauri::command]
@@ -565,9 +630,7 @@ pub async fn resolve_font_fallback(
     request: FontFallbackRequest,
 ) -> Result<crate::font::shaping::FontFallbackResponse, String> {
     let registry = state.font_registry.read().unwrap();
-    Ok(crate::font::shaping::resolve_font_fallback_internal(
-        &registry, &request,
-    )?)
+    crate::font::shaping::resolve_font_fallback_internal(&registry, &request)
 }
 
 // ===== Localization Commands =====
@@ -585,20 +648,17 @@ pub async fn get_locale_settings(
 }
 
 #[tauri::command]
-pub async fn update_locale_settings(
-    app: AppHandle,
+pub async fn update_locale_settings<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: UpdateLocaleSettingsRequest,
 ) -> Result<LocaleSettingsResponse, String> {
-    let mut app_settings = state.app_settings.write().unwrap();
-    app_settings.locale_settings = request.settings.clone();
-    // Keep the legacy standalone field in sync.
-    *state.locale_settings.write().unwrap() = app_settings.locale_settings.clone();
-    drop(app_settings);
-    settings::save(&app, &state.app_settings.read().unwrap().clone())?;
+    commit_and_save_settings(&app, &state, |s| {
+        s.locale_settings = request.settings.clone();
+    })?;
     emit_event(
         &app,
-        AppEvent::SettingsChanged(state.app_settings.read().unwrap().clone()),
+        AppEvent::LocaleSettingsChanged(request.settings.clone()),
     );
     Ok(LocaleSettingsResponse {
         locale: request.settings.locale,
@@ -608,8 +668,26 @@ pub async fn update_locale_settings(
 }
 
 #[tauri::command]
+pub async fn translate(
+    state: State<'_, AppState>,
+    request: TranslateRequest,
+) -> Result<TranslateResponse, String> {
+    let locale = request
+        .locale
+        .unwrap_or_else(|| state.locale_settings.read().unwrap().locale);
+    let mut fluent_args = fluent_bundle::FluentArgs::new();
+    let args_ref = request.args.as_ref().map(|map| {
+        for (k, v) in map {
+            fluent_args.set(k.as_str(), v.as_str());
+        }
+        &fluent_args
+    });
+    let value = state.localization.format(locale, &request.key, args_ref);
+    Ok(TranslateResponse { value })
+}
+
+#[tauri::command]
 pub async fn format_date(
-    _app: AppHandle,
     state: State<'_, AppState>,
     request: FormatDateRequest,
 ) -> Result<FormatDateResponse, String> {
@@ -655,27 +733,16 @@ pub async fn get_current_breakpoint(state: State<'_, AppState>) -> Result<Breakp
 }
 
 #[tauri::command]
-pub async fn set_breakpoint(
-    app: AppHandle,
+pub async fn set_breakpoint<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     breakpoint: Breakpoint,
 ) -> Result<Breakpoint, String> {
-    let mut current = state.current_breakpoint.write().unwrap();
-    *current = breakpoint.clone();
-    drop(current);
-    // Persist breakpoint in app settings.
-    {
-        let mut app_settings = state.app_settings.write().unwrap();
-        app_settings.current_breakpoint = breakpoint.clone();
-    }
-    settings::save(&app, &state.app_settings.read().unwrap().clone())?;
-    emit_event(
-        &app,
-        AppEvent::SettingsChanged(state.app_settings.read().unwrap().clone()),
-    );
+    commit_and_save_settings(&app, &state, |s| {
+        s.current_breakpoint = breakpoint.clone();
+    })?;
     emit_event(&app, AppEvent::BreakpointChanged(breakpoint.clone()));
 
-    // Recalculate grid layout for new breakpoint
     let widgets = state.widgets.read().unwrap().values().cloned().collect();
     let layout = GridLayout {
         breakpoint: breakpoint.clone(),
@@ -687,63 +754,59 @@ pub async fn set_breakpoint(
 }
 // ===== Markdown Commands =====
 
+/// Empty extension lists default to enabling all standard extensions.
+fn extension_enabled(extensions: &[String], names: &[&str]) -> bool {
+    extensions.is_empty()
+        || extensions
+            .iter()
+            .any(|ext| names.iter().any(|n| ext.eq_ignore_ascii_case(n)))
+}
+
 #[tauri::command]
 pub async fn parse_markdown(
-    _app: AppHandle,
-    _state: State<'_, AppState>,
     request: ParseMarkdownRequest,
 ) -> Result<ParseMarkdownResponse, String> {
+    let (frontmatter, body) = extract_frontmatter_and_body(&request.content);
+
     let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_FOOTNOTES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_MATH);
-    options.insert(Options::ENABLE_GFM); // Enables blockquote tags (callouts)
+    if extension_enabled(&request.extensions, &["tables"]) {
+        options.insert(Options::ENABLE_TABLES);
+    }
+    if extension_enabled(&request.extensions, &["footnotes"]) {
+        options.insert(Options::ENABLE_FOOTNOTES);
+    }
+    if extension_enabled(&request.extensions, &["strikethrough"]) {
+        options.insert(Options::ENABLE_STRIKETHROUGH);
+    }
+    if extension_enabled(&request.extensions, &["tasklist", "tasklists"]) {
+        options.insert(Options::ENABLE_TASKLISTS);
+    }
+    if extension_enabled(&request.extensions, &["math"]) {
+        options.insert(Options::ENABLE_MATH);
+    }
+    // Always support GFM callout alerts, definition lists, and heading attributes.
+    options.insert(Options::ENABLE_GFM);
     options.insert(Options::ENABLE_DEFINITION_LIST);
     options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
 
-    let parser = Parser::new_ext(&request.content, options);
-
-    // Collect events for AST metadata extraction
+    let parser = Parser::new_ext(body, options);
     let events: Vec<Event> = parser.collect();
 
-    // Extract math blocks from events
     let math_blocks = extract_math_blocks(&events);
-
-    // Extract mermaid blocks from events (fenced code blocks with language "mermaid")
-    let mermaid_blocks = extract_mermaid_blocks(&events, &request.content);
-
-    // Extract callout blocks from events (blockquote tags)
-    let callout_blocks = extract_callout_blocks(&events, &request.content);
-
-    // Extract AST metadata
-    let ast_metadata = extract_ast_metadata(&events, &request.content);
-
-    // Extract headings from events
+    let mermaid_blocks = extract_mermaid_blocks(&events);
+    let callout_blocks = extract_callout_blocks(&events);
+    let ast_metadata = extract_ast_metadata(&events);
     let headings = extract_headings_from_events(&events);
 
-    // Generate HTML using pulldown-cmark
-    let mut html_output = String::new();
-    html::push_html(&mut html_output, events.into_iter());
+    // Per ADR-0001: pulldown-cmark renders the primary stream; comrak selectively
+    // enhances bare GFM autolinks in plain text runs.
+    let render_events = apply_comrak_autolinks(events);
 
-    // Also use comrak for GFM features (tables, footnotes, etc.)
-    let mut comrak_options = ComrakOptions::default();
-    comrak_options.extension.table = true;
-    comrak_options.extension.footnotes = true;
-    comrak_options.extension.strikethrough = true;
-    comrak_options.extension.tasklist = true;
-    comrak_options.extension.math_dollars = true;
-    comrak_options.extension.math_code = true;
-    comrak_options.parse = ComrakParseOptions::default();
-    comrak_options.render = ComrakRenderOptions::default();
-    let comrak_html = markdown_to_html(&request.content, &comrak_options);
-
-    // Extract frontmatter (simple YAML at start)
-    let frontmatter = extract_frontmatter(&request.content);
+    let mut html_output = String::with_capacity(body.len() + 64);
+    html::push_html(&mut html_output, render_events.into_iter());
 
     Ok(ParseMarkdownResponse {
-        html: comrak_html,
+        html: html_output,
         frontmatter,
         headings,
         math_blocks,
@@ -751,6 +814,84 @@ pub async fn parse_markdown(
         callout_blocks,
         ast_metadata,
     })
+}
+
+fn contains_bare_url_hint(text: &str) -> bool {
+    text.contains("http://") || text.contains("https://") || text.contains("www.")
+}
+
+/// Selectively apply comrak's GFM autolink extension to bare URL tokens inside
+/// plain text nodes (outside existing links and code blocks).
+fn apply_comrak_autolinks<'a>(events: Vec<Event<'a>>) -> Vec<Event<'a>> {
+    let mut comrak_options = ComrakOptions::default();
+    comrak_options.extension.autolink = true;
+
+    let mut out = Vec::with_capacity(events.len());
+    let mut link_depth = 0usize;
+    let mut code_depth = 0usize;
+
+    for event in events {
+        match event {
+            Event::Start(Tag::Link { .. }) => {
+                link_depth += 1;
+                out.push(event);
+            }
+            Event::End(TagEnd::Link) => {
+                link_depth = link_depth.saturating_sub(1);
+                out.push(event);
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                code_depth += 1;
+                out.push(event);
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                code_depth = code_depth.saturating_sub(1);
+                out.push(event);
+            }
+            Event::Text(text)
+                if link_depth == 0 && code_depth == 0 && contains_bare_url_hint(&text) =>
+            {
+                let mut cursor = 0usize;
+                for (idx, ch) in text.char_indices() {
+                    if ch.is_whitespace() {
+                        if idx > cursor {
+                            push_autolinked_token(&text[cursor..idx], &comrak_options, &mut out);
+                        }
+                        let end = idx + ch.len_utf8();
+                        out.push(Event::Text(CowStr::Boxed(text[idx..end].into())));
+                        cursor = end;
+                    }
+                }
+                if cursor < text.len() {
+                    push_autolinked_token(&text[cursor..], &comrak_options, &mut out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+
+    out
+}
+
+fn push_autolinked_token<'a>(
+    token: &str,
+    comrak_options: &ComrakOptions<'_>,
+    out: &mut Vec<Event<'a>>,
+) {
+    if contains_bare_url_hint(token) {
+        let rendered = markdown_to_html(token, comrak_options);
+        let stripped = rendered
+            .trim()
+            .strip_prefix("<p>")
+            .and_then(|s| s.strip_suffix("</p>"));
+        if let Some(inner) = stripped
+            && inner.contains("<a href=")
+        {
+            out.push(Event::InlineHtml(CowStr::Boxed(inner.into())));
+            return;
+        }
+    }
+    out.push(Event::Text(CowStr::Boxed(token.into())));
 }
 
 fn extract_math_blocks(events: &[Event]) -> Vec<MathBlock> {
@@ -761,7 +902,7 @@ fn extract_math_blocks(events: &[Event]) -> Vec<MathBlock> {
                 math_blocks.push(MathBlock {
                     display: false,
                     latex: latex.to_string(),
-                    position: None, // pulldown-cmark doesn't provide position in events directly
+                    position: None,
                 });
             }
             Event::DisplayMath(latex) => {
@@ -777,7 +918,7 @@ fn extract_math_blocks(events: &[Event]) -> Vec<MathBlock> {
     math_blocks
 }
 
-fn extract_mermaid_blocks(events: &[Event], _content: &str) -> Vec<MermaidBlock> {
+fn extract_mermaid_blocks(events: &[Event]) -> Vec<MermaidBlock> {
     let mut mermaid_blocks = Vec::new();
     let mut in_mermaid_block = false;
     let mut mermaid_code = String::new();
@@ -785,7 +926,7 @@ fn extract_mermaid_blocks(events: &[Event], _content: &str) -> Vec<MermaidBlock>
     for event in events {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) => {
-                if lang.to_string().to_lowercase() == "mermaid" {
+                if lang.eq_ignore_ascii_case("mermaid") {
                     in_mermaid_block = true;
                     mermaid_code.clear();
                 }
@@ -806,51 +947,44 @@ fn extract_mermaid_blocks(events: &[Event], _content: &str) -> Vec<MermaidBlock>
     mermaid_blocks
 }
 
-fn extract_callout_blocks(events: &[Event], _content: &str) -> Vec<CalloutBlock> {
+fn extract_callout_blocks(events: &[Event]) -> Vec<CalloutBlock> {
     let mut callout_blocks = Vec::new();
     let mut in_blockquote = false;
     let mut callout_kind: Option<CalloutKind> = None;
-    let mut callout_title: Option<String> = None;
     let mut callout_content = String::new();
-    let mut paragraph_depth = 0;
+    let mut has_paragraph = false;
 
     for event in events {
         match event {
             Event::Start(Tag::BlockQuote(Some(kind))) => {
                 in_blockquote = true;
-                callout_kind = match kind {
-                    BlockQuoteKind::Note => Some(CalloutKind::Note),
-                    BlockQuoteKind::Tip => Some(CalloutKind::Tip),
-                    BlockQuoteKind::Important => Some(CalloutKind::Important),
-                    BlockQuoteKind::Warning => Some(CalloutKind::Warning),
-                    BlockQuoteKind::Caution => Some(CalloutKind::Caution),
-                };
+                callout_kind = Some(match kind {
+                    BlockQuoteKind::Note => CalloutKind::Note,
+                    BlockQuoteKind::Tip => CalloutKind::Tip,
+                    BlockQuoteKind::Important => CalloutKind::Important,
+                    BlockQuoteKind::Warning => CalloutKind::Warning,
+                    BlockQuoteKind::Caution => CalloutKind::Caution,
+                });
                 callout_content.clear();
-                callout_title = None;
-                paragraph_depth = 0;
+                has_paragraph = false;
             }
             Event::Start(Tag::Paragraph) if in_blockquote && callout_kind.is_some() => {
-                paragraph_depth += 1;
-            }
-            Event::Text(text) if in_blockquote && callout_kind.is_some() && paragraph_depth > 0 => {
-                if paragraph_depth == 1 && callout_title.is_none() && !text.trim().is_empty() {
-                    // First paragraph in blockquote might be the title
-                    callout_title = Some(text.to_string());
-                } else {
-                    if !callout_content.is_empty() {
-                        callout_content.push('\n');
-                    }
-                    callout_content.push_str(text);
+                if has_paragraph && !callout_content.is_empty() {
+                    callout_content.push('\n');
                 }
+                has_paragraph = true;
             }
-            Event::End(TagEnd::Paragraph) if in_blockquote && callout_kind.is_some() => {
-                paragraph_depth -= 1;
+            Event::Text(text) | Event::Code(text) if in_blockquote && callout_kind.is_some() => {
+                callout_content.push_str(text);
+            }
+            Event::SoftBreak | Event::HardBreak if in_blockquote && callout_kind.is_some() => {
+                callout_content.push('\n');
             }
             Event::End(TagEnd::BlockQuote(_)) if in_blockquote => {
                 if let Some(kind) = callout_kind.take() {
                     callout_blocks.push(CalloutBlock {
                         kind,
-                        title: callout_title.take(),
+                        title: None,
                         content: callout_content.trim().to_string(),
                         position: None,
                     });
@@ -862,10 +996,9 @@ fn extract_callout_blocks(events: &[Event], _content: &str) -> Vec<CalloutBlock>
     }
     callout_blocks
 }
-fn extract_ast_metadata(events: &[Event], _content: &str) -> AstMetadata {
+
+fn extract_ast_metadata(events: &[Event]) -> AstMetadata {
     let mut metadata = AstMetadata::default();
-    let mut _in_code_block = false;
-    let mut _in_table = false;
 
     for event in events {
         match event {
@@ -879,21 +1012,12 @@ fn extract_ast_metadata(events: &[Event], _content: &str) -> AstMetadata {
                 metadata.image_count += 1;
             }
             Event::Start(Tag::CodeBlock(_)) => {
-                _in_code_block = true;
                 metadata.code_block_count += 1;
             }
-            Event::End(TagEnd::CodeBlock) => {
-                _in_code_block = false;
-            }
             Event::Start(Tag::Table(_)) => {
-                _in_table = true;
                 metadata.table_count += 1;
             }
-            Event::End(TagEnd::Table) => {
-                _in_table = false;
-            }
-            Event::Text(text) => {
-                // Rough word count - split by whitespace
+            Event::Text(text) | Event::Code(text) => {
                 metadata.word_count += text.split_whitespace().count();
             }
             _ => {}
@@ -917,14 +1041,13 @@ fn extract_headings_from_events(events: &[Event]) -> Vec<HeadingInfo> {
                     String::new(),
                 ));
             }
-            Event::Text(text) if in_heading => {
+            Event::Text(text) | Event::Code(text) if in_heading => {
                 if let Some((_, _, ref mut heading_text)) = current_heading {
                     heading_text.push_str(text);
                 }
             }
-            Event::End(TagEnd::Heading(level)) if in_heading => {
+            Event::End(TagEnd::Heading(_)) if in_heading => {
                 if let Some((heading_level, heading_id, heading_text)) = current_heading.take() {
-                    // Generate ID if not present
                     let id = if heading_id.is_empty() {
                         heading_text
                             .to_lowercase()
@@ -947,52 +1070,52 @@ fn extract_headings_from_events(events: &[Event]) -> Vec<HeadingInfo> {
     headings
 }
 
-fn extract_frontmatter(content: &str) -> serde_json::Value {
-    if content.starts_with("---") {
-        if let Some(end) = content[3..].find("---") {
-            let yaml_str = &content[3..3 + end];
-            if let Ok(value) = serde_yaml::from_str(yaml_str) {
-                return value;
-            }
-        }
-    }
-    serde_json::json!({})
+fn extract_frontmatter_and_body(content: &str) -> (serde_json::Value, &str) {
+    let (yaml_opt, body) = persistence::split_yaml_frontmatter(content);
+    let frontmatter = yaml_opt
+        .and_then(|yaml| serde_yaml::from_str::<serde_json::Value>(yaml).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    (frontmatter, body)
 }
 // ===== File I/O Commands =====
 
 /// Validate that `path` is an absolute path and does not escape the app data root
 /// via `..` segments. Returns the canonicalized, safe absolute path.
-fn validate_file_path(app: &AppHandle, path: &str) -> Result<std::path::PathBuf, String> {
+fn validate_file_path<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+) -> Result<std::path::PathBuf, String> {
     let path_buf = std::path::PathBuf::from(path);
     if !path_buf.is_absolute() {
         return Err("Path must be absolute".to_string());
     }
 
     // Reject any `..` component to prevent directory traversal outside the intended root.
-    if path_buf.iter().any(|c| c == "..") {
+    if path_buf
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return Err("Path must not contain '..' segments".to_string());
     }
 
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("app_data_dir: {e}"))?;
+    let app_data = app_data_root(app)?;
     let canonical_root = app_data
         .canonicalize()
-        .or_else(|_| std::fs::create_dir_all(&app_data).map(|_| app_data.clone()))
         .map_err(|e| format!("canonicalize app_data_dir: {e}"))?;
 
-    // canonicalize the target if it exists; otherwise resolve the parent.
-    let target = if path_buf.exists() {
-        path_buf
-            .canonicalize()
-            .map_err(|e| format!("canonicalize path: {e}"))?
-    } else {
-        let parent = path_buf.parent().unwrap_or(path_buf.as_path());
-        parent
-            .canonicalize()
-            .map_err(|e| format!("canonicalize parent: {e}"))?
+    // Resolve the deepest existing ancestor (catching symlink targets including dangling symlinks).
+    let mut ancestor = Some(path_buf.as_path());
+    let existing = loop {
+        match ancestor {
+            Some(p) if std::fs::symlink_metadata(p).is_ok() => break p,
+            Some(p) => ancestor = p.parent(),
+            None => return Err("Path is outside the app data directory".to_string()),
+        }
     };
+
+    let target = existing
+        .canonicalize()
+        .map_err(|_| "Path is outside the app data directory".to_string())?;
 
     if !target.starts_with(&canonical_root) {
         return Err("Path is outside the app data directory".to_string());
@@ -1003,8 +1126,8 @@ fn validate_file_path(app: &AppHandle, path: &str) -> Result<std::path::PathBuf,
 
 /// Read a text file as UTF-8.
 #[tauri::command]
-pub async fn read_file(
-    app: AppHandle,
+pub async fn read_file<R: Runtime>(
+    app: AppHandle<R>,
     request: ReadFileRequest,
 ) -> Result<ReadFileResponse, String> {
     let path = validate_file_path(&app, &request.path)?;
@@ -1014,8 +1137,8 @@ pub async fn read_file(
 
 /// Write text content to a file, creating parent directories as needed.
 #[tauri::command]
-pub async fn write_file(
-    app: AppHandle,
+pub async fn write_file<R: Runtime>(
+    app: AppHandle<R>,
     request: WriteFileRequest,
 ) -> Result<WriteFileResponse, String> {
     let path = validate_file_path(&app, &request.path)?;
@@ -1031,8 +1154,8 @@ pub async fn write_file(
 
 /// List entries in a directory.
 #[tauri::command]
-pub async fn list_files(
-    app: AppHandle,
+pub async fn list_files<R: Runtime>(
+    app: AppHandle<R>,
     request: ListFilesRequest,
 ) -> Result<ListFilesResponse, String> {
     let path = validate_file_path(&app, &request.path)?;
