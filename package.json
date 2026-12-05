@@ -1,0 +1,16 @@
+{
+  "name": "kenar-nevis",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "cargo tauri dev",
+    "build": "cargo tauri build",
+    "build:frontend": "npm run build --prefix frontend",
+    "build:backend": "cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "lint:frontend": "npm run lint --prefix frontend",
+    "lint:backend": "cargo clippy --manifest-path src-tauri/Cargo.toml",
+    "fmt:backend": "cargo fmt --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {}
+}
