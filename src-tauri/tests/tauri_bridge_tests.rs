@@ -3,7 +3,9 @@ use kenar_nevis_lib::font::{
     TextDirection, TextScript,
 };
 use kenar_nevis_lib::models::ipc::*;
-use kenar_nevis_lib::models::localization::{CalendarSystem, Locale, NumeralSystem};
+use kenar_nevis_lib::models::localization::{
+    CalendarSystem, Locale, LocaleSettings, NumeralSystem,
+};
 use kenar_nevis_lib::{
     DATA_DIR_ENV_VAR, apply_data_dir_override, configure_builder, resolve_data_dir_override,
 };
@@ -1788,5 +1790,54 @@ fn test_app_events_serialize_with_snake_case_type_matching_event_name() {
     assert!(
         grid_events.lock().unwrap()[0]["payload"]["widgets"].is_array(),
         "grid_layout_changed payload must unwrap to GridLayout"
+    );
+}
+
+#[test]
+fn test_rapid_font_and_locale_updates_preserve_all_settings_on_reload() {
+    let dir = TempDirGuard::new("kenar-settings-rapid");
+    let custom_fonts = FontSettings {
+        family: "Noto Nastaliq Urdu".to_string(),
+        fallback_family: "Noto Sans".to_string(),
+        size: 20.0,
+        weight: 500,
+        line_height: 1.9,
+        letter_spacing: 0.2,
+        rtl_override: false,
+    };
+
+    {
+        let bridge = TestBridge::new(&dir.path);
+        let _: FontSettings = bridge
+            .invoke(
+                "update_font_settings",
+                json!({ "request": { "settings": custom_fonts } }),
+            )
+            .unwrap();
+
+        for locale_payload in [
+            json!({ "locale": "fa", "numeral_system": "latin", "calendar_system": "gregorian" }),
+            json!({ "locale": "fa", "numeral_system": "arabic-indic", "calendar_system": "gregorian" }),
+            json!({ "locale": "fa", "numeral_system": "arabic-indic", "calendar_system": "jalali" }),
+        ] {
+            let _: LocaleSettingsResponse = bridge
+                .invoke(
+                    "update_locale_settings",
+                    json!({ "request": { "settings": locale_payload } }),
+                )
+                .unwrap();
+        }
+    }
+
+    let reloaded = TestBridge::new(&dir.path);
+    let restored: AppSettings = reloaded.invoke("get_settings", json!({})).unwrap();
+    assert_eq!(
+        restored.font_settings, custom_fonts,
+        "font settings must remain intact after rapid locale updates and reload"
+    );
+    assert_eq!(
+        restored.locale_settings,
+        LocaleSettings::persian_default(),
+        "final locale settings must persist without clobbering across rapid updates"
     );
 }

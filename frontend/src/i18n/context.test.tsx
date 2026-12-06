@@ -4,6 +4,7 @@ import { I18nProvider } from './context';
 import { useI18n } from './useI18n';
 import { initializeEventListeners } from '../api/tauri';
 import { resetTauriBridgeMock } from '../test/tauriBridgeMock';
+import type { LocaleSettings } from '../types/ipc';
 
 function Probe() {
   const { settings, t, formatDate, setLocale, setNumeralSystem, setCalendarSystem } = useI18n();
@@ -119,5 +120,80 @@ describe('I18nProvider via TauriBridge seam', () => {
 
     expect(mock.invokeCalls.some((c) => c.cmd === 'update_locale_settings')).toBe(true);
     expect(mock.invokeCalls.some((c) => c.cmd === 'format_date')).toBe(true);
+  });
+
+  it('serializes rapid locale updates without reverting to stale intermediate echoes', async () => {
+    const mock = resetTauriBridgeMock();
+    const originalInvoke = mock.invoke;
+    const dispatchedSettings: LocaleSettings[] = [];
+    let resolveFirstUpdate!: (value: unknown) => void;
+    let updateCallCount = 0;
+
+    mock.invoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+      if (cmd === 'update_locale_settings') {
+        updateCallCount += 1;
+        const reqSettings = (args?.request as { settings: LocaleSettings })?.settings;
+        dispatchedSettings.push(reqSettings);
+        if (updateCallCount === 1) {
+          return new Promise<T>((resolve) => {
+            resolveFirstUpdate = resolve as (value: unknown) => void;
+          });
+        }
+      }
+      return originalInvoke<T>(cmd, args);
+    };
+
+    const dispose = await initializeEventListeners();
+    render(
+      <I18nProvider>
+        <Probe />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.localizationStatus).toBe('ready');
+    });
+
+    // Rapidly fire three separate locale updates before the first TauriBridge round-trip finishes.
+    fireEvent.click(screen.getByRole('button', { name: 'Switch Persian' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch ArabicIndic' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch Jalali' }));
+
+    // Only the first update is in flight initially; subsequent updates wait in the queue.
+    await waitFor(() => {
+      expect(dispatchedSettings).toHaveLength(1);
+    });
+    expect(dispatchedSettings).toEqual([
+      { locale: 'fa', numeral_system: 'latin', calendar_system: 'gregorian' },
+    ]);
+
+    // Emitting a stale echo for the first update must NOT clobber the optimistic final state.
+    mock.emit('locale_settings_changed', {
+      locale: 'fa',
+      numeral_system: 'latin',
+      calendar_system: 'gregorian',
+    });
+    expect(screen.getByTestId('numerals')).toHaveTextContent('arabic-indic');
+    expect(screen.getByTestId('calendar')).toHaveTextContent('jalali');
+
+    resolveFirstUpdate({
+      locale: 'fa',
+      numeral_system: 'latin',
+      calendar_system: 'gregorian',
+    });
+
+    await waitFor(() => {
+      expect(dispatchedSettings).toHaveLength(3);
+    });
+    expect(dispatchedSettings).toEqual([
+      { locale: 'fa', numeral_system: 'latin', calendar_system: 'gregorian' },
+      { locale: 'fa', numeral_system: 'arabic-indic', calendar_system: 'gregorian' },
+      { locale: 'fa', numeral_system: 'arabic-indic', calendar_system: 'jalali' },
+    ]);
+    expect(screen.getByTestId('locale')).toHaveTextContent('fa');
+    expect(screen.getByTestId('numerals')).toHaveTextContent('arabic-indic');
+    expect(screen.getByTestId('calendar')).toHaveTextContent('jalali');
+
+    dispose();
   });
 });

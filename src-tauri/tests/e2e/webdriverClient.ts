@@ -182,22 +182,35 @@ export class WebDriverClient {
     await this.request('POST', `/element/${encodeURIComponent(elementId)}/value`, { text });
   }
 
-  async selectOptionByValue(selectElementId: string, value: string): Promise<void> {
-    await this.findElementFrom(selectElementId, `option[value="${value}"]`);
+  private async setControlValue(
+    elementId: string,
+    prototypeName: 'HTMLSelectElement' | 'HTMLInputElement',
+    value: string,
+  ): Promise<void> {
     await this.executeScript(
       `
-        const [selectEl, nextValue] = arguments;
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
+        const [el, protoName, nextValue] = arguments;
+        const proto = window[protoName]?.prototype;
+        const setter = proto ? Object.getOwnPropertyDescriptor(proto, 'value')?.set : undefined;
         if (setter) {
-          setter.call(selectEl, nextValue);
+          setter.call(el, nextValue);
         } else {
-          selectEl.value = nextValue;
+          el.value = nextValue;
         }
-        selectEl.dispatchEvent(new Event('input', { bubbles: true }));
-        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
       `,
-      [{ [ELEMENT_KEY]: selectElementId }, value],
+      [{ [ELEMENT_KEY]: elementId }, prototypeName, value],
     );
+  }
+
+  async selectOptionByValue(selectElementId: string, value: string): Promise<void> {
+    await this.findElementFrom(selectElementId, `option[value="${value}"]`);
+    await this.setControlValue(selectElementId, 'HTMLSelectElement', value);
+  }
+
+  async setInputValue(inputElementId: string, value: string): Promise<void> {
+    await this.setControlValue(inputElementId, 'HTMLInputElement', value);
   }
 
   async getText(elementId: string): Promise<string> {

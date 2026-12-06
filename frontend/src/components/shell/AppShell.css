@@ -2,7 +2,7 @@
 .app-shell {
   display: grid;
   grid-template-rows: auto 1fr;
-  grid-template-columns: 1fr;
+  grid-template-columns: auto 1fr;
   min-height: 100vh;
   min-width: 0;
 }
@@ -75,14 +75,16 @@
 
 .app-shell-main {
   grid-row: 2;
-  grid-column: 1 / -1;
+  grid-column: 2;
   display: flex;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 
 .app-shell-sidebar {
-  flex-shrink: 0;
+  grid-row: 2;
+  grid-column: 1;
   min-width: 0;
 }
 
@@ -191,7 +193,11 @@
 
 /* RTL mirroring handled by logical properties + root dir flip */
 @media (max-width: 768px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
   .app-shell-main {
+    grid-column: 1 / -1;
     flex-direction: column;
   }
   .app-shell-sidebar {

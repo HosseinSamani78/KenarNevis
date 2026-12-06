@@ -24,6 +24,14 @@ const DEFAULT_SETTINGS: LocaleSettings = {
   calendar_system: 'gregorian',
 };
 
+function normalizeLocaleSettings(raw: LocaleSettings): LocaleSettings {
+  return {
+    locale: raw.locale,
+    numeral_system: raw.numeral_system,
+    calendar_system: raw.calendar_system,
+  };
+}
+
 function buildBundle(langTag: string, ftlSource: string): FluentBundle {
   const bundle = new FluentBundle([langTag], { useIsolating: false });
   bundle.addResource(new FluentResource(ftlSource));
@@ -46,7 +54,22 @@ export function I18nProvider({ children, initialSettings }: I18nProviderProps) {
 
   const settingsRef = useRef<LocaleSettings>(settings);
   const mutationVersionRef = useRef(0);
+  const inFlightUpdatesRef = useRef(0);
+  const mountedRef = useRef(true);
   const pendingUpdateRef = useRef<Promise<unknown>>(Promise.resolve());
+
+  const applyLocaleSettings = useCallback((raw: LocaleSettings) => {
+    const normalized = normalizeLocaleSettings(raw);
+    settingsRef.current = normalized;
+    setSettingsState(normalized);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -75,11 +98,7 @@ export function I18nProvider({ children, initialSettings }: I18nProviderProps) {
       getLocaleSettings()
         .then((remote) => {
           if (!active || mutationVersionRef.current !== versionAtMount) return;
-          setSettingsState({
-            locale: remote.locale,
-            numeral_system: remote.numeral_system,
-            calendar_system: remote.calendar_system,
-          });
+          applyLocaleSettings(remote);
           document.documentElement.dataset.localizationStatus = 'ready';
         })
         .catch((err) => {
@@ -93,23 +112,15 @@ export function I18nProvider({ children, initialSettings }: I18nProviderProps) {
     }
 
     const unsubLocale = listen('locale_settings_changed', (remote: LocaleSettings) => {
-      if (!active) return;
+      if (!active || inFlightUpdatesRef.current > 0) return;
       mutationVersionRef.current += 1;
-      setSettingsState({
-        locale: remote.locale,
-        numeral_system: remote.numeral_system,
-        calendar_system: remote.calendar_system,
-      });
+      applyLocaleSettings(remote);
     });
 
     const unsubSettings = listen('settings_changed', (appSettings: AppSettings) => {
-      if (!active) return;
+      if (!active || inFlightUpdatesRef.current > 0) return;
       mutationVersionRef.current += 1;
-      setSettingsState({
-        locale: appSettings.locale_settings.locale,
-        numeral_system: appSettings.locale_settings.numeral_system,
-        calendar_system: appSettings.locale_settings.calendar_system,
-      });
+      applyLocaleSettings(appSettings.locale_settings);
     });
 
     return () => {
@@ -117,7 +128,7 @@ export function I18nProvider({ children, initialSettings }: I18nProviderProps) {
       unsubLocale();
       unsubSettings();
     };
-  }, [hasExplicitInitial]);
+  }, [hasExplicitInitial, applyLocaleSettings]);
 
   const t = useCallback(
     (key: string, args?: Record<string, string | number>): string => {
@@ -160,16 +171,29 @@ export function I18nProvider({ children, initialSettings }: I18nProviderProps) {
     [],
   );
 
-  const commitSettings = useCallback((patch: Partial<LocaleSettings>) => {
-    mutationVersionRef.current += 1;
-    const next: LocaleSettings = { ...settingsRef.current, ...patch };
-    settingsRef.current = next;
-    setSettingsState(next);
-    const updatePromise = updateLocaleSettings({ settings: next }).catch((err) => {
-      console.error('Failed to persist locale settings:', err);
-    });
-    pendingUpdateRef.current = updatePromise;
-  }, []);
+  const commitSettings = useCallback(
+    (patch: Partial<LocaleSettings>) => {
+      const version = ++mutationVersionRef.current;
+      const next: LocaleSettings = { ...settingsRef.current, ...patch };
+      settingsRef.current = next;
+      setSettingsState(next);
+      inFlightUpdatesRef.current += 1;
+      pendingUpdateRef.current = pendingUpdateRef.current
+        .then(async () => {
+          const saved = await updateLocaleSettings({ settings: next });
+          if (mountedRef.current && version === mutationVersionRef.current) {
+            applyLocaleSettings(saved);
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to persist locale settings:', err);
+        })
+        .finally(() => {
+          inFlightUpdatesRef.current = Math.max(0, inFlightUpdatesRef.current - 1);
+        });
+    },
+    [applyLocaleSettings],
+  );
 
   const setLocale = useCallback(
     (locale: Locale) => {

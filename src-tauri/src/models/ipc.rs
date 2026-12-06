@@ -212,6 +212,7 @@ pub struct AppState {
     pub current_breakpoint: std::sync::RwLock<Breakpoint>,
     pub locale_settings: std::sync::RwLock<LocaleSettings>,
     pub app_settings: std::sync::RwLock<AppSettings>,
+    pub settings_commit_lock: std::sync::Mutex<()>,
     pub localization: crate::models::localization::LocalizationManager,
 }
 
@@ -242,6 +243,7 @@ impl Default for AppState {
             }),
             locale_settings: std::sync::RwLock::new(LocaleSettings::default()),
             app_settings: std::sync::RwLock::new(AppSettings::default()),
+            settings_commit_lock: std::sync::Mutex::new(()),
             localization: crate::models::localization::LocalizationManager::default(),
         }
     }

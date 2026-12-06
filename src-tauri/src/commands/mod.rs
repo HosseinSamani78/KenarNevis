@@ -41,11 +41,13 @@ pub fn sync_app_settings_mirrors(state: &AppState, settings: &AppSettings) {
     *state.current_breakpoint.write().unwrap() = settings.current_breakpoint.clone();
 }
 
-fn commit_and_save_settings<R: Runtime>(
+fn commit_and_save_settings_with<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
     mutate: impl FnOnce(&mut AppSettings),
+    extra_event: impl FnOnce(&AppSettings) -> Option<AppEvent>,
 ) -> Result<AppSettings, String> {
+    let _commit_guard = state.settings_commit_lock.lock().unwrap();
     let snapshot = {
         let mut app_settings = state.app_settings.write().unwrap();
         mutate(&mut app_settings);
@@ -56,7 +58,18 @@ fn commit_and_save_settings<R: Runtime>(
     };
     settings::save(app, &snapshot)?;
     emit_event(app, AppEvent::SettingsChanged(snapshot.clone()));
+    if let Some(event) = extra_event(&snapshot) {
+        emit_event(app, event);
+    }
     Ok(snapshot)
+}
+
+fn commit_and_save_settings<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    mutate: impl FnOnce(&mut AppSettings),
+) -> Result<AppSettings, String> {
+    commit_and_save_settings_with(app, state, mutate, |_| None)
 }
 
 pub fn validate_grid_coordinates(
@@ -646,14 +659,15 @@ pub async fn update_font_settings<R: Runtime>(
     state: State<'_, AppState>,
     request: UpdateFontSettingsRequest,
 ) -> Result<FontSettings, String> {
-    commit_and_save_settings(&app, &state, |s| {
-        s.font_settings = request.settings.clone();
-    })?;
-    emit_event(
+    let saved = commit_and_save_settings_with(
         &app,
-        AppEvent::FontSettingsChanged(request.settings.clone()),
-    );
-    Ok(request.settings)
+        &state,
+        |s| {
+            s.font_settings = request.settings.clone();
+        },
+        |s| Some(AppEvent::FontSettingsChanged(s.font_settings.clone())),
+    )?;
+    Ok(saved.font_settings)
 }
 // ===== Settings Commands =====
 
@@ -727,17 +741,18 @@ pub async fn update_locale_settings<R: Runtime>(
     state: State<'_, AppState>,
     request: UpdateLocaleSettingsRequest,
 ) -> Result<LocaleSettingsResponse, String> {
-    commit_and_save_settings(&app, &state, |s| {
-        s.locale_settings = request.settings.clone();
-    })?;
-    emit_event(
+    let saved = commit_and_save_settings_with(
         &app,
-        AppEvent::LocaleSettingsChanged(request.settings.clone()),
-    );
+        &state,
+        |s| {
+            s.locale_settings = request.settings.clone();
+        },
+        |s| Some(AppEvent::LocaleSettingsChanged(s.locale_settings.clone())),
+    )?;
     Ok(LocaleSettingsResponse {
-        locale: request.settings.locale,
-        numeral_system: request.settings.numeral_system,
-        calendar_system: request.settings.calendar_system,
+        locale: saved.locale_settings.locale,
+        numeral_system: saved.locale_settings.numeral_system,
+        calendar_system: saved.locale_settings.calendar_system,
     })
 }
 
