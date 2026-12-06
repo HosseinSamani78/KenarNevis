@@ -226,7 +226,7 @@ fn test_validate_grid_coordinates_collision_detected() {
         column_count: 12,
     };
 
-    let mut existing_widget = Widget {
+    let existing_widget = Widget {
         id: Uuid::new_v4(),
         note_id: Uuid::new_v4(),
         widget_type: WidgetType::Note,
@@ -257,7 +257,7 @@ fn test_validate_grid_coordinates_no_collision_adjacent() {
         column_count: 12,
     };
 
-    let mut existing_widget = Widget {
+    let existing_widget = Widget {
         id: Uuid::new_v4(),
         note_id: Uuid::new_v4(),
         widget_type: WidgetType::Note,
@@ -290,7 +290,7 @@ fn test_validate_grid_coordinates_exclude_self() {
     };
 
     let widget_id = Uuid::new_v4();
-    let mut existing_widget = Widget {
+    let existing_widget = Widget {
         id: widget_id,
         note_id: Uuid::new_v4(),
         widget_type: WidgetType::Note,
@@ -322,7 +322,7 @@ fn test_validate_grid_coordinates_ignores_widgets_without_breakpoint() {
     };
 
     // Widget without desktop coordinates
-    let mut existing_widget = Widget {
+    let existing_widget = Widget {
         id: Uuid::new_v4(),
         note_id: Uuid::new_v4(),
         widget_type: WidgetType::Note,

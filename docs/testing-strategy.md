@@ -65,7 +65,7 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
 
 `.github/workflows/test.yml` runs on push/PR to `main`:
 
-1. `rust` — `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`, and `cargo test --manifest-path src-tauri/Cargo.toml` (with Linux WebKitGTK build dependencies).
+1. `rust` — `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`, and `cargo test --manifest-path src-tauri/Cargo.toml` (with Linux WebKitGTK build dependencies).
 2. `frontend` — `npm ci --prefix frontend`, `npm run lint --prefix frontend` (oxlint), `npm run build --prefix frontend` (tsc + vite), `npm test --prefix frontend`.
 3. `e2e` — install Linux WebKitGTK / `webkit2gtk-driver` / `xvfb` and `tauri-driver`, run `npm run typecheck:e2e`, build the standalone release binary (`npm run build:e2e`), and run `xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e`.
 
