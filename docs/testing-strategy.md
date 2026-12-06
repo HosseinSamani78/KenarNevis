@@ -71,6 +71,14 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
 
 All three must pass. A failure in any layer blocks merge.
 
+## Local pre-commit hook
+
+`.githooks/pre-commit` (activated automatically by `npm run prepare` via `core.hooksPath`) runs lightweight checks scoped to staged files before each commit:
+
+- `frontend/` staged → `oxlint` on staged JS/TS files + `npm run typecheck:frontend` (`tsc -b`)
+- `src-tauri/tests/e2e/` or `playwright.config.ts` staged → `npm run typecheck:e2e`
+- `src-tauri/` `.rs` or `Cargo.*` staged → `rustfmt --edition 2024 --check` on staged Rust files (or `cargo fmt --check`)
+
 ## Test data conventions
 
 - Grid coordinates are 1-based (see `GridCoordinates`/`GridCoordinates::new` and `GridCoordinates` in `types/ipc.ts`). Tests use 1-based values.

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged_frontend=()
+staged_frontend_lint=()
+staged_e2e=()
+staged_rust=()
+staged_cargo=false
+
+while IFS= read -r -d '' path; do
+  case "$path" in
+    src-tauri/tests/e2e/*|playwright.config.ts)
+      staged_e2e+=("$path")
+      ;;
+    src-tauri/*.rs)
+      staged_rust+=("$path")
+      ;;
+    src-tauri/Cargo.toml|src-tauri/Cargo.lock)
+      staged_cargo=true
+      ;;
+    frontend/*)
+      staged_frontend+=("$path")
+      case "$path" in
+        *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs)
+          staged_frontend_lint+=("$path")
+          ;;
+      esac
+      ;;
+  esac
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+if [ ${#staged_frontend[@]} -gt 0 ]; then
+  if [ ${#staged_frontend_lint[@]} -gt 0 ]; then
+    echo "[pre-commit] Linting staged frontend files with oxlint..."
+    if [ -x "./frontend/node_modules/.bin/oxlint" ]; then
+      ./frontend/node_modules/.bin/oxlint -c frontend/.oxlintrc.json "${staged_frontend_lint[@]}"
+    else
+      npm run lint:frontend
+    fi
+  fi
+  echo "[pre-commit] Typechecking frontend (tsc -b)..."
+  npm run typecheck:frontend
+fi
+
+if [ ${#staged_e2e[@]} -gt 0 ]; then
+  echo "[pre-commit] Typechecking E2E suite..."
+  npm run typecheck:e2e
+fi
+
+if [ ${#staged_rust[@]} -gt 0 ]; then
+  echo "[pre-commit] Checking formatting on staged Rust files..."
+  rustfmt --edition 2024 --check "${staged_rust[@]}"
+elif [ "$staged_cargo" = true ]; then
+  echo "[pre-commit] Checking Rust workspace formatting..."
+  cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+fi
