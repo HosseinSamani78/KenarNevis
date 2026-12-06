@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+staged_all=()
 staged_frontend=()
 staged_frontend_lint=()
 staged_e2e=()
 staged_rust=()
 staged_cargo=false
+staged_glossary_full=false
 
 while IFS= read -r -d '' path; do
+  staged_all+=("$path")
+  case "$path" in
+    GLOSSARY.md|scripts/check-glossary.mjs|scripts/check-glossary.test.mjs)
+      staged_glossary_full=true
+      ;;
+  esac
   case "$path" in
     src-tauri/tests/e2e/*|playwright.config.ts)
       staged_e2e+=("$path")
@@ -28,6 +36,15 @@ while IFS= read -r -d '' path; do
       ;;
   esac
 done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+if [ "$staged_glossary_full" = true ]; then
+  echo "[pre-commit] Running glossary checker tests and full repository scan..."
+  npm run test:glossary
+  npm run lint:glossary
+elif [ ${#staged_all[@]} -gt 0 ]; then
+  echo "[pre-commit] Checking staged files against GLOSSARY.md _Avoid_ terms..."
+  node scripts/check-glossary.mjs "${staged_all[@]}"
+fi
 
 if [ ${#staged_frontend[@]} -gt 0 ]; then
   if [ ${#staged_frontend_lint[@]} -gt 0 ]; then

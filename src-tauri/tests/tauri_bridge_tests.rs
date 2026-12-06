@@ -902,7 +902,7 @@ fn test_markdown_document_extracts_frontmatter_headings_blocks_and_gfm() {
     let bridge = TestBridge::new(&dir.path);
 
     let markdown = r#"---
-title: Test Document
+title: Test Note
 tags:
   - rust
   - persian
@@ -964,9 +964,9 @@ graph TD
         )
         .expect("parse_markdown should succeed");
 
-    assert_eq!(parsed.frontmatter["title"], json!("Test Document"));
+    assert_eq!(parsed.frontmatter["title"], json!("Test Note"));
     assert_eq!(parsed.frontmatter["tags"], json!(["rust", "persian"]));
-    assert!(!parsed.html.contains("title: Test Document"));
+    assert!(!parsed.html.contains("title: Test Note"));
 
     assert_eq!(parsed.headings.len(), 3);
     assert_eq!(parsed.headings[1].text, "Sub code Heading");

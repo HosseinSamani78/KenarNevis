@@ -11,10 +11,12 @@
     "build:e2e:webdriver": "npm run build:frontend && cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol,webdriver",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:e2e": "playwright test",
+    "test:glossary": "node --test scripts/check-glossary.test.mjs",
     "typecheck:frontend": "npm run typecheck --prefix frontend",
     "typecheck:e2e": "tsc --noEmit -p src-tauri/tests/e2e/tsconfig.json",
     "lint:frontend": "npm run lint --prefix frontend",
     "lint:backend": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "lint:glossary": "node scripts/check-glossary.mjs",
     "fmt:backend": "cargo fmt --manifest-path src-tauri/Cargo.toml",
     "prepare": "node -e \"const fs = require('node:fs'), cp = require('node:child_process'); if (!process.env.CI && fs.existsSync('.git')) cp.execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { stdio: 'inherit' });\""
   },

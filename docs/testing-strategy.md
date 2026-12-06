@@ -67,14 +67,17 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
 
 1. `rust` — `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`, and `cargo test --manifest-path src-tauri/Cargo.toml` (with Linux WebKitGTK build dependencies).
 2. `frontend` — `npm ci --prefix frontend`, `npm run lint --prefix frontend` (oxlint), `npm run build --prefix frontend` (tsc + vite), `npm test --prefix frontend`.
-3. `e2e` — install Linux WebKitGTK / `webkit2gtk-driver` / `xvfb` and `tauri-driver`, run `npm run typecheck:e2e`, build the standalone release binary (`npm run build:e2e`), and run `xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e`.
+3. `glossary` — `npm run test:glossary` and `npm run lint:glossary` (mechanical check for `GLOSSARY.md` `_Avoid_` tokens across `frontend/src`, `src-tauri/src`, and `src-tauri/tests`).
+4. `e2e` — install Linux WebKitGTK / `webkit2gtk-driver` / `xvfb` and `tauri-driver`, run `npm run typecheck:e2e`, build the standalone release binary (`npm run build:e2e`), and run `xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e`.
 
-All three must pass. A failure in any layer blocks merge.
+All four must pass. A failure in any job blocks merge.
 
 ## Local pre-commit hook
 
 `.githooks/pre-commit` (activated automatically by `npm run prepare` via `core.hooksPath`) runs lightweight checks scoped to staged files before each commit:
 
+- `GLOSSARY.md` or `scripts/check-glossary.*` staged → `npm run test:glossary` + `npm run lint:glossary`
+- `frontend/src/`, `src-tauri/src/`, or `src-tauri/tests/` source files staged → `node scripts/check-glossary.mjs` on staged files
 - `frontend/` staged → `oxlint` on staged JS/TS files + `npm run typecheck:frontend` (`tsc -b`)
 - `src-tauri/tests/e2e/` or `playwright.config.ts` staged → `npm run typecheck:e2e`
 - `src-tauri/` `.rs` or `Cargo.*` staged → `rustfmt --edition 2024 --check` on staged Rust files (or `cargo fmt --check`)

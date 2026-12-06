@@ -11,7 +11,7 @@ test.describe('KenarNevis Tauri E2E launch and TauriBridge smoke suite', () => {
     const { client, dataDir } = tauriApp;
     expect(await client.getTitle()).toBe('KenarNevis');
 
-    // Verify real TauriBridge IPC + authoritative Rust AppState round-trip.
+    // Verify real TauriBridge + authoritative Rust AppState round-trip.
     const settings = await tauriApp.invoke<{
       schema_version: number;
       locale_settings: { locale: string };
