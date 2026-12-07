@@ -35,7 +35,10 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
 
 **Conventions:** Use `render`, `screen`, `fireEvent`/`userEvent`. Mock Tauri `window.__TAURI__` where components read it. Tests run in jsdom, no browser required.
 
-**Run:** `npm test --prefix frontend`
+**Run:**
+- Full suite: `npm test --prefix frontend`
+- Single file (path relative to `frontend/`): `npm test --prefix frontend -- src/path/to/File.test.tsx`
+  > Note: Do not run `npx vitest run --dir frontend <file>` from the repo root — it skips `frontend/vitest.config.ts` (no `jsdom` environment), causing `ReferenceError: document is not defined`.
 
 ## Layer 3 — E2e Tauri tests (Playwright + W3C WebDriver)
 
@@ -59,7 +62,10 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
   `npm run build:e2e && xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e`
 - macOS (local with `cargo install tauri-webdriver --locked`):
   `npm run build:e2e:webdriver && npm run test:e2e`
+- Build automatically if missing/stale, then run E2E: `npm run test:e2e:build`
 - Typecheck E2E harness: `npm run typecheck:e2e`
+
+> **Freshness check (`pretest:e2e`):** `npm run test:e2e` automatically runs `scripts/check-e2e-binary-freshness.mjs`, which fails if `frontend/src`, `src-tauri/src`, or build config files are newer than the resolved binary. Bypass it with `KENAR_NEVIS_SKIP_E2E_FRESHNESS=1` when intentionally testing an existing binary. Note that this mtime check cannot tell whether the binary was built with or without the `webdriver` feature.
 
 ## CI
 
@@ -71,6 +77,8 @@ KenarNevis tests three layers: Rust backend (unit + integration), React frontend
 4. `e2e` — install Linux WebKitGTK / `webkit2gtk-driver` / `xvfb` and `tauri-driver`, run `npm run typecheck:e2e`, build the standalone release binary (`npm run build:e2e`), and run `xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e`.
 
 All four must pass. A failure in any job blocks merge.
+
+For all Node repo script unit tests locally (`scripts/*.test.mjs`), run `npm run test:scripts`.
 
 ## Local pre-commit hook
 
