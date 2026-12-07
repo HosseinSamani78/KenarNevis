@@ -304,7 +304,7 @@ export class TauriAppHandle {
     }
   }
 
-  /** Active W3C WebDriver client for driving the current Tauri WebView session. */
+  /** Active W3C WebDriver client for driving the current Tauri WebView session. relaunch() replaces it on a new ephemeral port, so read `handle.client` again after relaunch() instead of keeping a destructured copy. */
   get client(): WebDriverClient {
     if (!this.wdClient) {
       throw new Error('No active Tauri WebDriver session; call launch() or relaunch() first.');
@@ -483,7 +483,7 @@ export class TauriAppHandle {
     }
   }
 
-  /** Terminate the current app instance and relaunch against the same isolated `dataDir`. */
+  /** Terminate the current app instance and relaunch against the same isolated `dataDir`. Replaces `client`; any previously captured client points to a dead port (ECONNREFUSED). */
   async relaunch(): Promise<void> {
     await this.close();
     await this.startSession();

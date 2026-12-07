@@ -23,3 +23,7 @@ Three-layer test seams, macOS/Linux E2E drivers, and CI checks: see `docs/testin
 ### TauriBridge contracts
 
 Rust-to-TypeScript command and event schemas: see `docs/command-schema.md`.
+
+### Codebase graph
+
+At session start, check `index_status` for codebase-memory-mcp. If it reports `watch: false` (e.g. `not_session_project`), run `index_repository` on the repo root before you trust graph results. Otherwise the graph can be days old.
