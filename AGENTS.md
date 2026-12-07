@@ -15,3 +15,11 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at repo root. See `docs/agents/domai
 ### Coding standards
 
 Judgement calls (ADR-0004 optimistic UI boundaries, context-dependent glossary terms, Rust assertion messages, contract sync): see `CODING_STANDARDS.md`. Mechanical `GLOSSARY.md` `_Avoid_` enforcement runs via `npm run lint:glossary`.
+
+### Testing
+
+Three-layer test seams, macOS/Linux E2E drivers, and CI checks: see `docs/testing-strategy.md`.
+
+### TauriBridge contracts
+
+Rust-to-TypeScript command and event schemas: see `docs/command-schema.md`.
