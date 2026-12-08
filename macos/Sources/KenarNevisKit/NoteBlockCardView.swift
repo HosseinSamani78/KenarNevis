@@ -11,7 +11,6 @@ public struct NoteBlockCardView: View {
     let block: NoteBlock
     let cardWidth: CGFloat
     let isDropTarget: Bool
-    let onBeginDrag: () -> NSItemProvider
 
     @State private var isHovering = false
     @State private var isEditorFocused = false
@@ -20,6 +19,7 @@ public struct NoteBlockCardView: View {
     @State private var shareAnchorView: NSView?
     @State private var intrinsicContentHeight: CGFloat = 0
     @State private var attachmentsHeight: CGFloat = 0
+    @State private var cardFrameInSidebar: CGRect = .zero
     @FocusState private var isFooterControlFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -28,23 +28,26 @@ public struct NoteBlockCardView: View {
         store: WorkspaceStore,
         block: NoteBlock,
         cardWidth: CGFloat,
-        isDropTarget: Bool,
-        onBeginDrag: @escaping () -> NSItemProvider
+        isDropTarget: Bool
     ) {
         self.store = store
         self.block = block
         self.cardWidth = cardWidth
         self.isDropTarget = isDropTarget
-        self.onBeginDrag = onBeginDrag
     }
 
     public var body: some View {
-        let isFocused = store.focusedBlockId == block.id && store.isTextInputActive && isEditorFocused
-        let isFooterVisible = isHovering
-            || isFocused
-            || isFontPopoverPresented
-            || isMovePopoverPresented
-            || isFooterControlFocused
+        let isSelected = store.focusedBlockId == block.id
+        let isFocused = isSelected && store.isTextInputActive && isEditorFocused
+        let isBeingDraggedInStack = store.activeCardDrag?.draggedBlockId == block.id
+            && store.activeCardDrag?.didSpringToFolderList == false
+        let isFooterVisible = !isBeingDraggedInStack && (
+            isHovering
+                || isFocused
+                || isFontPopoverPresented
+                || isMovePopoverPresented
+                || isFooterControlFocused
+        )
         let strings = store.snapshot.strings
         let globalFont = store.snapshot.settings.fontPairing
         let hasShortcuts = !block.fileShortcuts.isEmpty
@@ -60,6 +63,80 @@ public struct NoteBlockCardView: View {
             cardWidth - (NoteCardLayoutMetrics.innerPadding * 2) - 42
         )
 
+        ZStack {
+            if isBeingDraggedInStack {
+                RoundedRectangle(
+                    cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
+                    style: .continuous
+                )
+                .fill(Color.accentColor.opacity(0.05))
+                .overlay {
+                    RoundedRectangle(
+                        cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
+                        style: .continuous
+                    )
+                    .strokeBorder(
+                        Color.accentColor.opacity(0.28),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+                    )
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: layout.cardHeight)
+            } else {
+                cardContent(
+                    isSelected: isSelected,
+                    isFocused: isFocused,
+                    isFooterVisible: isFooterVisible,
+                    strings: strings,
+                    globalFont: globalFont,
+                    hasShortcuts: hasShortcuts,
+                    layout: layout,
+                    textAvailableWidth: textAvailableWidth,
+                    maxImagePreviewHeight: maxImagePreviewHeight
+                )
+            }
+        }
+        .background {
+            GeometryReader { geo in
+                let frame = geo.frame(in: .named(EdgeSidebarCoordinateSpace.name))
+                Color.clear
+                    .preference(key: FolderCardFramesPreferenceKey.self, value: [block.id: frame])
+                    .onAppear {
+                        cardFrameInSidebar = frame
+                    }
+                    .onChange(of: frame) { _, newFrame in
+                        cardFrameInSidebar = newFrame
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cardContent(
+        isSelected: Bool,
+        isFocused: Bool,
+        isFooterVisible: Bool,
+        strings: LocalizedStrings,
+        globalFont: FontPairing,
+        hasShortcuts: Bool,
+        layout: NoteCardLayoutMetrics.ResolvedLayout,
+        textAvailableWidth: CGFloat,
+        maxImagePreviewHeight: CGFloat
+    ) -> some View {
+        let startDragFromPoint: (CGPoint) -> Void = { sidebarPoint in
+            let grabOffset = CGSize(
+                width: sidebarPoint.x - cardFrameInSidebar.minX,
+                height: sidebarPoint.y - cardFrameInSidebar.minY
+            )
+            store.beginCardDrag(
+                blockId: block.id,
+                cardHeight: layout.cardHeight,
+                cardWidth: cardWidth,
+                pointerLocation: sidebarPoint,
+                grabOffset: grabOffset
+            )
+        }
+
         Group {
             if hasShortcuts {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -73,6 +150,7 @@ public struct NoteBlockCardView: View {
                             tint: block.tint,
                             isDarkMode: colorScheme == .dark,
                             numeralKind: store.snapshot.settings.numeralKind,
+                            searchQuery: store.snapshot.searchQuery,
                             isBlockFocused: isFocused,
                             isOverflowing: false,
                             availableWidth: textAvailableWidth,
@@ -103,7 +181,8 @@ public struct NoteBlockCardView: View {
                             },
                             onToggleChecklistLine: { lineIndex in
                                 store.toggleChecklistLine(block.id, lineIndex: lineIndex)
-                            }
+                            },
+                            onCardDragInitiated: startDragFromPoint
                         )
                         .frame(maxWidth: .infinity)
                         .frame(height: max(22, intrinsicContentHeight), alignment: .top)
@@ -135,6 +214,7 @@ public struct NoteBlockCardView: View {
                     tint: block.tint,
                     isDarkMode: colorScheme == .dark,
                     numeralKind: store.snapshot.settings.numeralKind,
+                    searchQuery: store.snapshot.searchQuery,
                     isBlockFocused: isFocused,
                     isOverflowing: layout.isOverflowing,
                     availableWidth: textAvailableWidth,
@@ -165,7 +245,8 @@ public struct NoteBlockCardView: View {
                     },
                     onToggleChecklistLine: { lineIndex in
                         store.toggleChecklistLine(block.id, lineIndex: lineIndex)
-                    }
+                    },
+                    onCardDragInitiated: startDragFromPoint
                 )
             }
         }
@@ -197,13 +278,34 @@ public struct NoteBlockCardView: View {
         .kenarContentCardSurface(
             cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
             tint: block.tint,
-            isFocused: isFocused,
+            isFocused: isFocused || isSelected,
             isDropTarget: isDropTarget
         )
         .onHover { hovering in
             isHovering = hovering
         }
-        .onDrag(onBeginDrag)
+        .gesture(
+            DragGesture(
+                minimumDistance: CardDragMetrics.dragMovementThreshold,
+                coordinateSpace: .named(EdgeSidebarCoordinateSpace.name)
+            )
+            .onChanged { value in
+                guard CardDragGesturePolicy.canStartImmediateDrag(
+                    zone: .emptyPadding,
+                    isEditing: isFocused
+                ) else {
+                    return
+                }
+                if store.activeCardDrag == nil {
+                    startDragFromPoint(value.startLocation)
+                }
+                store.updateCardDrag(pointerLocation: value.location)
+            }
+            .onEnded { value in
+                guard store.activeCardDrag?.draggedBlockId == block.id else { return }
+                store.finishCardDrag(insidePanel: store.isPointInsideSidebar(value.location))
+            }
+        )
         .contextMenu {
             cardContextMenu(strings: strings)
         }
@@ -799,5 +901,65 @@ private struct MoveToFolderPopoverView: View {
         withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
             _ = store.createFolderAndMoveBlock(block.id, newFolderName: trimmed)
         }
+    }
+}
+
+/// Floating lifted preview of a dragged `NoteBlock` card (`1.03` scale + deepened shadow
+/// `y: 8, blur: 20, black @ 18%`, spec §5.6.1). Rendered at the root of `EdgeSidebarRootView`
+/// so it stays smoothly attached to the pointer even across Folder View -> Folder List transitions.
+public struct LiftedNoteCardOverlayView: View {
+    let block: NoteBlock
+    let width: CGFloat
+    let height: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(block: NoteBlock, width: CGFloat, height: CGFloat) {
+        self.block = block
+        self.width = width
+        self.height = height
+    }
+
+    public var body: some View {
+        let plainBody = markdownToPlainText(markdown: block.markdown)
+        let lines = plainBody.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let titleLine = lines.first.map(String.init) ?? block.title
+        let bodyRemainder = lines.count > 1 ? String(lines[1]) : ""
+        let naturalDirection: LayoutDirection = block.effectiveDirection == .rightToLeft
+            ? .rightToLeft
+            : .leftToRight
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text(titleLine.isEmpty ? block.title : titleLine)
+                .font(.system(size: KenarTypographyMetrics.cardTitleFontSize, weight: .semibold))
+                .foregroundStyle(KenarPalette.titleColor(for: block.tint, colorScheme: colorScheme))
+                .lineLimit(2)
+
+            if !bodyRemainder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(bodyRemainder)
+                    .font(.system(size: KenarTypographyMetrics.defaultBodyFontSize))
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(6)
+            }
+            Spacer(minLength: 0)
+        }
+        .environment(\.layoutDirection, naturalDirection)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(NoteCardLayoutMetrics.innerPadding)
+        .frame(width: width, height: height)
+        .kenarContentCardSurface(
+            cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
+            tint: block.tint,
+            isFocused: true,
+            isDropTarget: false
+        )
+        .scaleEffect(CardDragMetrics.liftScale)
+        .shadow(
+            color: Color.black.opacity(CardDragMetrics.liftedShadowOpacity),
+            radius: CardDragMetrics.liftedShadowRadius,
+            x: 0,
+            y: CardDragMetrics.liftedShadowY
+        )
+        .allowsHitTesting(false)
     }
 }

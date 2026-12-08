@@ -411,6 +411,15 @@ public enum KenarPalette {
         }
     }
 
+    /// Warm amber search-match highlight background for `⌘F` Folder View search results (spec §5.6, §8).
+    public static func searchMatchNSColor(isDarkMode: Bool) -> NSColor {
+        if isDarkMode {
+            return NSColor.systemYellow.withAlphaComponent(0.38)
+        } else {
+            return NSColor.systemYellow.withAlphaComponent(0.55)
+        }
+    }
+
     /// Tint-colored fill for checked `14pt` circular checklist badges (spec §5.3).
     public static func checkboxFillNSColor(for tint: AccentTint, isDarkMode: Bool) -> NSColor {
         switch tint {

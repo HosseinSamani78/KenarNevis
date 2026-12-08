@@ -28,6 +28,7 @@ public struct WorkspaceToast: Equatable, Identifiable, Sendable {
 public final class WorkspaceStore: ObservableObject {
     private let engine: KenarNevisEngine
     private var toastDismissTask: Task<Void, Never>?
+    private var backChevronDwellTask: Task<Void, Never>?
 
     @Published public private(set) var snapshot: WorkspaceSnapshot
     @Published public var isSidebarVisible: Bool = false
@@ -45,6 +46,24 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var isTextInputActive: Bool = false
     @Published public var activeToast: WorkspaceToast?
     @Published public var lastErrorMessage: String?
+
+    /// Ephemeral local state for continuous card drag-reorder and cross-folder drag (ADR-0002, §5.6.1, §5.6.2).
+    @Published public private(set) var activeCardDrag: CardDragReorderStateMachine?
+    @Published public private(set) var draggedBlockSnapshot: NoteBlock?
+    @Published public private(set) var draggedCardWidth: CGFloat = KenarChromeMetrics.defaultSidebarWidth
+    @Published public private(set) var isHoveringBackChevronDuringDrag: Bool = false
+    public var backChevronFrameInSidebar: CGRect = .zero
+    public var folderCardFramesInSidebar: [String: CGRect] = [:]
+    public var folderRowFramesInSidebar: [String: CGRect] = [:]
+    public var folderScrollViewportInSidebar: CGRect = .zero
+    public var sidebarRootSize: CGSize = .zero
+
+    public func isPointInsideSidebar(_ point: CGPoint) -> Bool {
+        guard sidebarRootSize.width > 0, sidebarRootSize.height > 0 else {
+            return point.x >= 0 && point.y >= 0
+        }
+        return CGRect(origin: .zero, size: sidebarRootSize).contains(point)
+    }
 
     public var onChromeSettingsChanged: ((AppSettings) -> Void)?
     public var onTextInputFocusChanged: ((Bool) -> Void)?
@@ -579,6 +598,190 @@ public final class WorkspaceStore: ObservableObject {
     public func reorderBlock(_ blockId: String, toVisualIndex index: UInt32) {
         performMutation {
             try engine.reorderBlock(blockId: blockId, targetVisualIndex: index)
+        }
+    }
+
+    /// Moves keyboard selection (`focusedBlockId`) across `NoteBlock` cards in Folder View (`↑` / `↓`, spec §8).
+    public func moveBlockSelection(delta: Int) {
+        let blocks = snapshot.blocks
+        guard !blocks.isEmpty else {
+            focusedBlockId = nil
+            return
+        }
+        guard let currentId = focusedBlockId,
+              let currentIdx = blocks.firstIndex(where: { $0.id == currentId })
+        else {
+            focusedBlockId = delta >= 0 ? blocks.first?.id : blocks.last?.id
+            return
+        }
+        let nextIdx = max(0, min(blocks.count - 1, currentIdx + delta))
+        focusedBlockId = blocks[nextIdx].id
+    }
+
+    /// Moves the currently selected `NoteBlock` up or down one position (`⌥⌘↑` / `⌥⌘↓`, spec §5.6.1, §8),
+    /// strictly enforcing the pinned boundary (unpinned cards cannot cross above pinned cards).
+    public func moveSelectedBlock(delta: Int) {
+        let blocks = snapshot.blocks
+        guard !blocks.isEmpty else { return }
+        let targetId = focusedBlockId ?? blocks.first?.id
+        guard let blockId = targetId,
+              let currentIdx = blocks.firstIndex(where: { $0.id == blockId })
+        else {
+            return
+        }
+        let pinnedCount = blocks.prefix(while: \.pinned).count
+        let clamped = CardDragReorderStateMachine.clampedIndex(
+            proposedIndex: currentIdx + delta,
+            isPinned: blocks[currentIdx].pinned,
+            pinnedCount: pinnedCount,
+            totalCount: blocks.count
+        )
+        guard clamped != currentIdx else { return }
+        reorderBlock(blockId, toVisualIndex: UInt32(clamped))
+        focusedBlockId = blockId
+    }
+
+    // MARK: - Ephemeral Card Drag-Reorder & Cross-Folder Drag (ADR-0002, §5.6.1, §5.6.2)
+
+    public var displayedBlocksForFolderView: [NoteBlock] {
+        guard let drag = activeCardDrag, !drag.didSpringToFolderList else {
+            return snapshot.blocks
+        }
+        return drag.orderedBlocks(from: snapshot.blocks)
+    }
+
+    public func beginCardDrag(
+        blockId: String,
+        cardHeight: CGFloat,
+        cardWidth: CGFloat,
+        pointerLocation: CGPoint,
+        grabOffset: CGSize
+    ) {
+        guard case let .folderView(folderId) = activeScreen,
+              let block = snapshot.blocks.first(where: { $0.id == blockId })
+        else {
+            return
+        }
+        backChevronDwellTask?.cancel()
+        backChevronDwellTask = nil
+        setTextInputFocus(false)
+        focusedBlockId = blockId
+        draggedBlockSnapshot = block
+        draggedCardWidth = max(KenarChromeMetrics.minSidebarWidth, cardWidth)
+        isHoveringBackChevronDuringDrag = false
+
+        let items = snapshot.blocks.map { CardDragSlotItem(id: $0.id, pinned: $0.pinned) }
+        activeCardDrag = CardDragReorderStateMachine(
+            draggedBlockId: blockId,
+            sourceFolderId: folderId,
+            items: items,
+            draggedCardHeight: cardHeight,
+            pointerLocation: pointerLocation,
+            grabOffset: grabOffset
+        )
+    }
+
+    public func updateCardDrag(
+        pointerLocation: CGPoint,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        guard var drag = activeCardDrag else { return }
+        drag.pointerLocation = pointerLocation
+
+        if !drag.didSpringToFolderList {
+            let chevronHitRect = backChevronFrameInSidebar.isEmpty
+                ? .zero
+                : backChevronFrameInSidebar.insetBy(dx: -8, dy: -8)
+            let isOverChevron = !chevronHitRect.isEmpty && chevronHitRect.contains(pointerLocation)
+            let action = drag.evaluateBackChevronHover(isOverChevron: isOverChevron, now: now)
+            isHoveringBackChevronDuringDrag = drag.isHoveringBackChevron
+
+            switch action {
+            case .idle:
+                backChevronDwellTask?.cancel()
+                backChevronDwellTask = nil
+                _ = drag.updateProposedIndex(
+                    forPointerY: pointerLocation.y,
+                    slotFrames: folderCardFramesInSidebar
+                )
+                activeCardDrag = drag
+
+            case let .waiting(remaining):
+                activeCardDrag = drag
+                if backChevronDwellTask == nil {
+                    scheduleBackChevronDwellTask(after: remaining)
+                }
+
+            case .springToFolderList:
+                backChevronDwellTask?.cancel()
+                backChevronDwellTask = nil
+                isHoveringBackChevronDuringDrag = false
+                activeCardDrag = drag
+                activeScreen = .folderList
+            }
+        } else {
+            let hoveredFolder = folderRowFramesInSidebar.first(where: { _, frame in
+                frame.contains(pointerLocation)
+            })?.key
+            drag.updateHoveredFolderRow(hoveredFolder)
+            activeCardDrag = drag
+        }
+    }
+
+    public func finishCardDrag(insidePanel: Bool) {
+        backChevronDwellTask?.cancel()
+        backChevronDwellTask = nil
+        guard let drag = activeCardDrag else { return }
+
+        guard insidePanel else {
+            cancelCardDrag()
+            return
+        }
+
+        if drag.didSpringToFolderList {
+            if let move = drag.commitCrossFolderMoveTarget() {
+                clearCardDragState()
+                moveBlock(move.blockId, toFolderId: move.targetFolderId)
+            } else {
+                cancelCardDrag()
+            }
+        } else {
+            let reorder = drag.commitReorderTarget()
+            clearCardDragState()
+            if let reorder {
+                reorderBlock(reorder.blockId, toVisualIndex: reorder.targetVisualIndex)
+            }
+        }
+    }
+
+    public func cancelCardDrag() {
+        backChevronDwellTask?.cancel()
+        backChevronDwellTask = nil
+        guard let drag = activeCardDrag else { return }
+        let shouldRestoreSourceFolder = drag.didSpringToFolderList
+        let sourceFolderId = drag.sourceFolderId
+        clearCardDragState()
+        if shouldRestoreSourceFolder {
+            activeScreen = .folderView(folderId: sourceFolderId)
+        }
+    }
+
+    private func clearCardDragState() {
+        activeCardDrag = nil
+        draggedBlockSnapshot = nil
+        isHoveringBackChevronDuringDrag = false
+    }
+
+    private func scheduleBackChevronDwellTask(after remaining: TimeInterval) {
+        let delay = max(0.01, remaining)
+        backChevronDwellTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, let drag = self.activeCardDrag else { return }
+            self.backChevronDwellTask = nil
+            self.updateCardDrag(
+                pointerLocation: drag.pointerLocation,
+                now: ProcessInfo.processInfo.systemUptime
+            )
         }
     }
 

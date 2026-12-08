@@ -1,14 +1,16 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import KenarNevisCoreBindings
 
 /// Single-column full-width Folder View displaying each `NoteBlock` as its own floating card
-/// stacked vertically with a 10pt gap directly below the Header Card (`docs/specs/edge-sidebar-shell.md` §5.1, §5.5).
+/// stacked vertically with a 10pt gap directly below the Header Card (`docs/specs/edge-sidebar-shell.md` §5.1, §5.5, §5.6).
 public struct FolderView: View {
     @ObservedObject var store: WorkspaceStore
-    @State private var draggedBlockId: String?
     @State private var dropTargetBlockId: String?
     @State private var dropGapIndex: Int?
+    @State private var backingScrollView: NSScrollView?
+    @State private var autoScrollTimer: Timer?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(store: WorkspaceStore) {
@@ -17,7 +19,7 @@ public struct FolderView: View {
 
     public var body: some View {
         let snapshot = store.snapshot
-        let blocks = snapshot.blocks
+        let blocks = store.displayedBlocksForFolderView
         let pinnedCount = blocks.prefix(while: \.pinned).count
 
         if blocks.isEmpty {
@@ -30,80 +32,156 @@ public struct FolderView: View {
         } else {
             GeometryReader { proxy in
                 let cardWidth = max(KenarChromeMetrics.minSidebarWidth, proxy.size.width)
+                let viewportFrame = proxy.frame(in: .named(EdgeSidebarCoordinateSpace.name))
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        dropGapRow(
-                            gapIndex: 0,
-                            isLeadingEdge: true,
-                            isTrailingArea: false,
-                            pinnedCount: pinnedCount,
-                            blocks: blocks,
-                            dropLabel: snapshot.strings.dropHereLabel
-                        )
-
-                        ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                            NoteBlockCardView(
-                                store: store,
-                                block: block,
-                                cardWidth: cardWidth,
-                                isDropTarget: dropTargetBlockId == block.id,
-                                onBeginDrag: {
-                                    draggedBlockId = block.id
-                                    return NSItemProvider(object: block.id as NSString)
-                                }
-                            )
-                            .onDrop(
-                                of: ExternalDropExtractor.acceptedTypes,
-                                delegate: FolderCardDropDelegate(
-                                    targetBlockId: block.id,
-                                    targetIndex: UInt32(index),
-                                    pinnedCount: pinnedCount,
-                                    draggedBlockId: $draggedBlockId,
-                                    dropTargetBlockId: $dropTargetBlockId,
-                                    dropGapIndex: $dropGapIndex,
-                                    reduceMotion: reduceMotion,
-                                    onCommitReorder: { sourceId, destIndex in
-                                        withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
-                                            store.reorderBlock(sourceId, toVisualIndex: destIndex)
-                                        }
-                                    },
-                                    onExternalDropOnCard: { payload in
-                                        handleExternalDropOnCard(
-                                            payload,
-                                            blockId: block.id,
-                                            cardIndex: index,
-                                            pinnedCount: pinnedCount
-                                        )
-                                    }
-                                )
-                            )
-
-                            let nextGapIndex = index + 1
-                            let isLastGap = nextGapIndex == blocks.count
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
                             dropGapRow(
-                                gapIndex: nextGapIndex,
-                                isLeadingEdge: false,
-                                isTrailingArea: isLastGap,
+                                gapIndex: 0,
+                                isLeadingEdge: true,
+                                isTrailingArea: false,
                                 pinnedCount: pinnedCount,
                                 blocks: blocks,
                                 dropLabel: snapshot.strings.dropHereLabel
                             )
+
+                            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                                NoteBlockCardView(
+                                    store: store,
+                                    block: block,
+                                    cardWidth: cardWidth,
+                                    isDropTarget: dropTargetBlockId == block.id
+                                )
+                                .id(block.id)
+                                .onDrop(
+                                    of: ExternalDropExtractor.acceptedTypes,
+                                    delegate: FolderCardDropDelegate(
+                                        targetBlockId: block.id,
+                                        targetIndex: UInt32(index),
+                                        pinnedCount: pinnedCount,
+                                        dropTargetBlockId: $dropTargetBlockId,
+                                        dropGapIndex: $dropGapIndex,
+                                        reduceMotion: reduceMotion,
+                                        onExternalDropOnCard: { payload in
+                                            handleExternalDropOnCard(
+                                                payload,
+                                                blockId: block.id,
+                                                cardIndex: index,
+                                                pinnedCount: pinnedCount
+                                            )
+                                        }
+                                    )
+                                )
+
+                                let nextGapIndex = index + 1
+                                let isLastGap = nextGapIndex == blocks.count
+                                dropGapRow(
+                                    gapIndex: nextGapIndex,
+                                    isLeadingEdge: false,
+                                    isTrailingArea: isLastGap,
+                                    pinnedCount: pinnedCount,
+                                    blocks: blocks,
+                                    dropLabel: snapshot.strings.dropHereLabel
+                                )
+                            }
+                        }
+                        .frame(minHeight: proxy.size.height, alignment: .top)
+                        .background {
+                            FolderScrollViewAccessor { scrollView in
+                                if backingScrollView !== scrollView {
+                                    backingScrollView = scrollView
+                                }
+                            }
+                        }
+                        .animation(
+                            KenarMotion.dropGap(reduceMotion: reduceMotion),
+                            value: dropGapIndex
+                        )
+                        .animation(
+                            KenarMotion.dropGap(reduceMotion: reduceMotion),
+                            value: blocks.map { "\($0.id):\($0.orderIndex):\($0.pinned)" }
+                        )
+                    }
+                    .onChange(of: store.focusedBlockId) { _, newFocusedId in
+                        guard store.activeCardDrag == nil, let targetId = newFocusedId else { return }
+                        withAnimation(KenarMotion.briskControl(reduceMotion: reduceMotion)) {
+                            scrollProxy.scrollTo(targetId, anchor: .center)
                         }
                     }
-                    .frame(minHeight: proxy.size.height, alignment: .top)
-                    .animation(
-                        KenarMotion.dropGap(reduceMotion: reduceMotion),
-                        value: dropGapIndex
-                    )
-                    .animation(
-                        KenarMotion.dropGap(reduceMotion: reduceMotion),
-                        value: blocks.map { "\($0.id):\($0.orderIndex):\($0.pinned)" }
-                    )
+                }
+                .onAppear {
+                    store.folderScrollViewportInSidebar = viewportFrame
+                }
+                .onChange(of: viewportFrame) { _, newFrame in
+                    store.folderScrollViewportInSidebar = newFrame
+                }
+                .onPreferenceChange(FolderCardFramesPreferenceKey.self) { frames in
+                    store.folderCardFramesInSidebar = frames
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: store.activeCardDrag != nil) { _, isDragging in
+                if isDragging {
+                    startAutoScrollTimer()
+                } else {
+                    stopAutoScrollTimer()
+                }
+            }
+            .onDisappear {
+                stopAutoScrollTimer()
+            }
         }
+    }
+
+    private func startAutoScrollTimer() {
+        guard autoScrollTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
+            Task { @MainActor in
+                performAutoScrollTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoScrollTimer = timer
+    }
+
+    private func stopAutoScrollTimer() {
+        autoScrollTimer?.invalidate()
+        autoScrollTimer = nil
+    }
+
+    @MainActor
+    private func performAutoScrollTick() {
+        guard let drag = store.activeCardDrag,
+              !drag.didSpringToFolderList,
+              !drag.isHoveringBackChevron,
+              let scrollView = backingScrollView,
+              let documentView = scrollView.documentView
+        else {
+            return
+        }
+        let viewport = store.folderScrollViewportInSidebar
+        let delta = CardDragReorderStateMachine.autoScrollDelta(
+            pointerY: drag.pointerLocation.y,
+            viewportMinY: viewport.minY,
+            viewportMaxY: viewport.maxY
+        )
+        guard abs(delta) > 0.1 else { return }
+
+        let clipView = scrollView.contentView
+        let visibleHeight = clipView.bounds.height
+        let maxOffset = max(0, documentView.bounds.height - visibleHeight)
+        let currentY = clipView.bounds.origin.y
+        let nextY: CGFloat
+        if documentView.isFlipped {
+            nextY = max(0, min(maxOffset, currentY + delta))
+        } else {
+            nextY = max(0, min(maxOffset, currentY - delta))
+        }
+        guard abs(nextY - currentY) > 0.1 else { return }
+        clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: nextY))
+        scrollView.reflectScrolledClipView(clipView)
+        store.updateCardDrag(pointerLocation: drag.pointerLocation)
     }
 
     @ViewBuilder
@@ -127,16 +205,9 @@ public struct FolderView: View {
             delegate: FolderGapDropDelegate(
                 gapIndex: gapIndex,
                 pinnedCount: pinnedCount,
-                blockIds: blocks.map(\.id),
-                draggedBlockId: $draggedBlockId,
                 dropTargetBlockId: $dropTargetBlockId,
                 dropGapIndex: $dropGapIndex,
                 reduceMotion: reduceMotion,
-                onCommitReorder: { sourceId, destIndex in
-                    withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
-                        store.reorderBlock(sourceId, toVisualIndex: destIndex)
-                    }
-                },
                 onExternalDrop: { payload, effectiveGapIndex in
                     handleExternalDropOnStack(payload, atGapIndex: UInt32(effectiveGapIndex))
                 }
@@ -226,12 +297,9 @@ private struct FolderDropGapView: View {
 private struct FolderGapDropDelegate: DropDelegate {
     let gapIndex: Int
     let pinnedCount: Int
-    let blockIds: [String]
-    @Binding var draggedBlockId: String?
     @Binding var dropTargetBlockId: String?
     @Binding var dropGapIndex: Int?
     let reduceMotion: Bool
-    let onCommitReorder: (String, UInt32) -> Void
     let onExternalDrop: (ExternalDropPayload, Int) -> Void
 
     private var effectiveExternalGapIndex: Int {
@@ -239,21 +307,18 @@ private struct FolderGapDropDelegate: DropDelegate {
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        draggedBlockId != nil
-            || ExternalDropExtractor.canAccept(info.itemProviders(for: ExternalDropExtractor.acceptedTypes))
+        ExternalDropExtractor.canAccept(info.itemProviders(for: ExternalDropExtractor.acceptedTypes))
     }
 
     func dropEntered(info: DropInfo) {
-        let targetGap = draggedBlockId != nil ? gapIndex : effectiveExternalGapIndex
         withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
             dropTargetBlockId = nil
-            dropGapIndex = targetGap
+            dropGapIndex = effectiveExternalGapIndex
         }
     }
 
     func dropExited(info: DropInfo) {
-        let targetGap = draggedBlockId != nil ? gapIndex : effectiveExternalGapIndex
-        if dropGapIndex == targetGap {
+        if dropGapIndex == effectiveExternalGapIndex {
             withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
                 dropGapIndex = nil
             }
@@ -261,26 +326,13 @@ private struct FolderGapDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: draggedBlockId != nil ? .move : .copy)
+        DropProposal(operation: .copy)
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        let activeDraggedId = draggedBlockId
         withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
             dropGapIndex = nil
             dropTargetBlockId = nil
-            draggedBlockId = nil
-        }
-
-        if let sourceId = activeDraggedId {
-            let adjustedIndex: Int
-            if let fromIndex = blockIds.firstIndex(of: sourceId), fromIndex < gapIndex {
-                adjustedIndex = max(0, gapIndex - 1)
-            } else {
-                adjustedIndex = gapIndex
-            }
-            onCommitReorder(sourceId, UInt32(adjustedIndex))
-            return true
         }
 
         let providers = info.itemProviders(for: ExternalDropExtractor.acceptedTypes)
@@ -301,11 +353,9 @@ private struct FolderCardDropDelegate: DropDelegate {
     let targetBlockId: String
     let targetIndex: UInt32
     let pinnedCount: Int
-    @Binding var draggedBlockId: String?
     @Binding var dropTargetBlockId: String?
     @Binding var dropGapIndex: Int?
     let reduceMotion: Bool
-    let onCommitReorder: (String, UInt32) -> Void
     let onExternalDropOnCard: (ExternalDropPayload) -> Void
 
     private var fallbackGapIndexForTextDrop: Int {
@@ -313,22 +363,10 @@ private struct FolderCardDropDelegate: DropDelegate {
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        if let draggedBlockId {
-            return draggedBlockId != targetBlockId
-        }
-        return ExternalDropExtractor.canAccept(info.itemProviders(for: ExternalDropExtractor.acceptedTypes))
+        ExternalDropExtractor.canAccept(info.itemProviders(for: ExternalDropExtractor.acceptedTypes))
     }
 
     func dropEntered(info: DropInfo) {
-        if let draggedBlockId {
-            guard draggedBlockId != targetBlockId else { return }
-            withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
-                dropGapIndex = nil
-                dropTargetBlockId = targetBlockId
-            }
-            return
-        }
-
         // Finder files append to the hovered card; external text/URLs create a new card in the gap below.
         if info.hasItemsConforming(to: [.fileURL]) {
             withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
@@ -357,21 +395,13 @@ private struct FolderCardDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: draggedBlockId != nil ? .move : .copy)
+        DropProposal(operation: .copy)
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        let activeDraggedId = draggedBlockId
         withAnimation(KenarMotion.dropGap(reduceMotion: reduceMotion)) {
             dropTargetBlockId = nil
             dropGapIndex = nil
-            draggedBlockId = nil
-        }
-
-        if let sourceId = activeDraggedId {
-            guard sourceId != targetBlockId else { return false }
-            onCommitReorder(sourceId, targetIndex)
-            return true
         }
 
         let providers = info.itemProviders(for: ExternalDropExtractor.acceptedTypes)
@@ -456,6 +486,30 @@ private struct EmptyFolderStateView: View {
                 }
             }
             return true
+        }
+    }
+}
+
+/// Resolves the enclosing `NSScrollView` inside `FolderView` so edge auto-scrolling during
+/// card drag-reorder smoothly adjusts the scroll position within the 40pt top/bottom bands.
+private struct FolderScrollViewAccessor: NSViewRepresentable {
+    let onResolve: (NSScrollView) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            if let scrollView = view.enclosingScrollView {
+                onResolve(scrollView)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            if let scrollView = nsView.enclosingScrollView {
+                onResolve(scrollView)
+            }
         }
     }
 }

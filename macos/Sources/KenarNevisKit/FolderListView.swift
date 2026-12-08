@@ -102,6 +102,7 @@ public struct FolderListBodyCardView: View {
     ) -> some View {
         let isSelected = store.selectedFolderId == folder.id
         let isHovered = hoveredFolderId == folder.id
+        let isCardDropTargeted = store.activeCardDrag?.hoveredTargetFolderId == folder.id
         let isEditing = store.editingFolderId == folder.id
         let countText = formatNumerals(
             text: "\(folder.blockCount)",
@@ -176,12 +177,28 @@ public struct FolderListBodyCardView: View {
         .frame(height: KenarChromeMetrics.folderRowHeight)
         .frame(maxWidth: .infinity)
         .background {
-            if isSelected {
+            if isCardDropTargeted {
+                rowShape.fill(Color.accentColor.opacity(0.14))
+            } else if isSelected {
                 rowShape.fill(Color.accentColor.opacity(contrast == .increased ? 0.28 : 0.18))
             } else if isHovered {
                 rowShape.fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.06))
             }
         }
+        .overlay {
+            if isCardDropTargeted {
+                rowShape.strokeBorder(Color.accentColor, lineWidth: 2)
+            }
+        }
+        .background {
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: FolderRowFramesPreferenceKey.self,
+                    value: [folder.id: geo.frame(in: .named(EdgeSidebarCoordinateSpace.name))]
+                )
+            }
+        }
+        .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: isCardDropTargeted)
         .contentShape(rowShape)
         .onHover { hovering in
             if hovering {

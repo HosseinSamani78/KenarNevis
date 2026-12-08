@@ -16,6 +16,7 @@ public struct EdgeSidebarHeaderCard: View {
     public let createAccessibilityLabel: String
     public let onBack: (() -> Void)?
     public let backAccessibilityLabel: String?
+    public let isBackChevronDropTargeted: Bool
     public let onToggleSearch: () -> Void
     public let onCreate: () -> Void
 
@@ -29,6 +30,7 @@ public struct EdgeSidebarHeaderCard: View {
         createAccessibilityLabel: String,
         onBack: (() -> Void)? = nil,
         backAccessibilityLabel: String? = nil,
+        isBackChevronDropTargeted: Bool = false,
         onToggleSearch: @escaping () -> Void,
         onCreate: @escaping () -> Void
     ) {
@@ -38,6 +40,7 @@ public struct EdgeSidebarHeaderCard: View {
         self.createAccessibilityLabel = createAccessibilityLabel
         self.onBack = onBack
         self.backAccessibilityLabel = backAccessibilityLabel
+        self.isBackChevronDropTargeted = isBackChevronDropTargeted
         self.onToggleSearch = onToggleSearch
         self.onCreate = onCreate
     }
@@ -52,16 +55,36 @@ public struct EdgeSidebarHeaderCard: View {
                 Button(action: onBack) {
                     Image(systemName: "chevron.backward")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(titleColor)
+                        .foregroundStyle(isBackChevronDropTargeted ? Color.accentColor : titleColor)
                         .frame(
                             width: KenarChromeMetrics.minimumHitTarget,
                             height: KenarChromeMetrics.minimumHitTarget
                         )
+                        .background {
+                            if isBackChevronDropTargeted {
+                                Circle()
+                                    .fill(Color.accentColor.opacity(0.16))
+                                    .overlay {
+                                        Circle()
+                                            .strokeBorder(Color.accentColor, lineWidth: 1.75)
+                                    }
+                            }
+                        }
+                        .scaleEffect(isBackChevronDropTargeted ? 1.12 : 1.0)
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: BackChevronFramePreferenceKey.self,
+                            value: geo.frame(in: .named(EdgeSidebarCoordinateSpace.name))
+                        )
+                    }
+                }
                 .accessibilityLabel(backAccessibilityLabel ?? title)
                 .help("\(backAccessibilityLabel ?? title) (⌘[)")
+                .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: isBackChevronDropTargeted)
                 .transition(
                     reduceMotion
                         ? .opacity
@@ -129,73 +152,142 @@ public struct EdgeSidebarRootView: View {
             ? strings.appName
             : (store.currentFolder?.name ?? strings.appName)
 
-        VStack(spacing: KenarChromeMetrics.cardGap) {
-            EdgeSidebarHeaderCard(
-                title: headerTitle,
-                isSearchVisible: store.isSearchVisible,
-                searchAccessibilityLabel: strings.searchButtonLabel,
-                createAccessibilityLabel: isFolderList ? strings.newFolderLabel : strings.newBlockLabel,
-                onBack: isFolderList ? nil : {
-                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
-                        store.navigateBackToFolderList()
-                    }
-                },
-                backAccessibilityLabel: strings.backLabel,
-                onToggleSearch: {
-                    withAnimation(KenarMotion.briskControl(reduceMotion: reduceMotion)) {
-                        store.toggleSearch()
-                    }
-                },
-                onCreate: {
-                    if isFolderList {
+        ZStack {
+            VStack(spacing: KenarChromeMetrics.cardGap) {
+                EdgeSidebarHeaderCard(
+                    title: headerTitle,
+                    isSearchVisible: store.isSearchVisible,
+                    searchAccessibilityLabel: strings.searchButtonLabel,
+                    createAccessibilityLabel: isFolderList ? strings.newFolderLabel : strings.newBlockLabel,
+                    onBack: isFolderList ? nil : {
                         withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
-                            _ = store.createFolderInInlineRenameMode()
+                            store.navigateBackToFolderList()
                         }
-                    } else {
-                        var createdId: String?
-                        withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
-                            createdId = store.createBlock()
+                    },
+                    backAccessibilityLabel: strings.backLabel,
+                    isBackChevronDropTargeted: store.isHoveringBackChevronDuringDrag,
+                    onToggleSearch: {
+                        withAnimation(KenarMotion.briskControl(reduceMotion: reduceMotion)) {
+                            store.toggleSearch()
                         }
-                        if let createdId {
-                            store.requestEditorFocus(for: createdId)
+                    },
+                    onCreate: {
+                        if isFolderList {
+                            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                                _ = store.createFolderInInlineRenameMode()
+                            }
+                        } else {
+                            var createdId: String?
+                            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                                createdId = store.createBlock()
+                            }
+                            if let createdId {
+                                store.requestEditorFocus(for: createdId)
+                            }
                         }
                     }
+                )
+                .popover(
+                    isPresented: Binding(
+                        get: { !isFolderList && store.isSettingsPresented },
+                        set: { presented in
+                            if !presented {
+                                store.isSettingsPresented = false
+                            }
+                        }
+                    ),
+                    arrowEdge: .bottom
+                ) {
+                    SettingsPopoverView(store: store)
                 }
-            )
 
-            ZStack {
-                switch store.activeScreen {
-                case .folderList:
-                    FolderListBodyCardView(
-                        store: store,
-                        searchBarView: store.isSearchVisible
-                            ? AnyView(searchBar(snapshot: snapshot, strings: strings))
-                            : nil
-                    )
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .move(edge: .leading),
-                                removal: .move(edge: .leading)
-                            )
-                    )
-
-                case .folderView:
-                    folderViewBody(snapshot: snapshot, strings: strings)
+                ZStack {
+                    switch store.activeScreen {
+                    case .folderList:
+                        FolderListBodyCardView(
+                            store: store,
+                            searchBarView: store.isSearchVisible
+                                ? AnyView(searchBar(snapshot: snapshot, strings: strings))
+                                : nil
+                        )
                         .transition(
                             reduceMotion
                                 ? .opacity
                                 : .asymmetric(
-                                    insertion: .move(edge: .trailing),
-                                    removal: .move(edge: .trailing)
+                                    insertion: .move(edge: .leading),
+                                    removal: .move(edge: .leading)
                                 )
                         )
+
+                    case .folderView:
+                        folderViewBody(snapshot: snapshot, strings: strings)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .asymmetric(
+                                        insertion: .move(edge: .trailing),
+                                        removal: .move(edge: .trailing)
+                                    )
+                            )
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(KenarMotion.tapTransition(reduceMotion: reduceMotion), value: store.activeScreen)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(KenarMotion.tapTransition(reduceMotion: reduceMotion), value: store.activeScreen)
+
+            if let toast = store.activeToast {
+                VStack {
+                    Spacer()
+                    workspaceToastBanner(toast: toast, strings: strings)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, isFolderList ? 64 : 12)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .move(edge: .bottom))
+                        )
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(true)
+            }
+
+            if let drag = store.activeCardDrag,
+               let draggedBlock = store.draggedBlockSnapshot
+            {
+                let cardWidth = store.draggedCardWidth
+                let cardHeight = drag.draggedCardHeight
+                let centerX = drag.pointerLocation.x - drag.grabOffset.width + (cardWidth / 2.0)
+                let centerY = drag.pointerLocation.y - drag.grabOffset.height + (cardHeight / 2.0)
+
+                LiftedNoteCardOverlayView(
+                    block: draggedBlock,
+                    width: cardWidth,
+                    height: cardHeight
+                )
+                .position(x: centerX, y: centerY)
+                .zIndex(100)
+            }
         }
+        .coordinateSpace(name: EdgeSidebarCoordinateSpace.name)
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        store.sidebarRootSize = geo.size
+                    }
+                    .onChange(of: geo.size) { _, newSize in
+                        store.sidebarRootSize = newSize
+                    }
+            }
+        }
+        .onPreferenceChange(BackChevronFramePreferenceKey.self) { frame in
+            store.backChevronFrameInSidebar = frame
+        }
+        .onPreferenceChange(FolderRowFramesPreferenceKey.self) { frames in
+            store.folderRowFramesInSidebar = frames
+        }
+        .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.activeToast?.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, store.uiLayoutDirection)
         .onChange(of: store.isSearchFocusedRequested) { _, requested in
@@ -221,36 +313,21 @@ public struct EdgeSidebarRootView: View {
 
     @ViewBuilder
     private func folderViewBody(snapshot: WorkspaceSnapshot, strings: LocalizedStrings) -> some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 8) {
-                if store.isSearchVisible {
-                    searchBar(snapshot: snapshot, strings: strings)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .move(edge: .top))
-                        )
-                }
-
-                FolderView(store: store)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.isSearchVisible)
-
-            if let toast = store.activeToast {
-                workspaceToastBanner(toast: toast, strings: strings)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
+        VStack(spacing: 8) {
+            if store.isSearchVisible {
+                searchBar(snapshot: snapshot, strings: strings)
                     .transition(
                         reduceMotion
                             ? .opacity
-                            : .opacity.combined(with: .move(edge: .bottom))
+                            : .opacity.combined(with: .move(edge: .top))
                     )
             }
+
+            FolderView(store: store)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.activeToast?.id)
+        .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.isSearchVisible)
     }
 
     @ViewBuilder

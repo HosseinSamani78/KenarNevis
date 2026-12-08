@@ -62,6 +62,7 @@ public final class EdgePanelController: NSObject {
     private var globalHoverMonitor: Any?
     private var localHoverMonitor: Any?
     private var localKeyMonitor: Any?
+    private var globalKeyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var hideGeneration: UInt64 = 0
 
@@ -203,6 +204,9 @@ public final class EdgePanelController: NSObject {
         }
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
+        }
+        if let globalKeyMonitor {
+            NSEvent.removeMonitor(globalKeyMonitor)
         }
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
@@ -648,11 +652,20 @@ public final class EdgePanelController: NSObject {
 
     private func installMonitors() {
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak self] _ in
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp]
+        ) { [weak self] event in
+            let eventType = event.type
             Task { @MainActor in
                 guard let self else { return }
+                if eventType == .leftMouseUp {
+                    if self.store.activeCardDrag != nil {
+                        let inside = NSMouseInRect(NSEvent.mouseLocation, self.panel.frame, false)
+                        self.store.finishCardDrag(insidePanel: inside)
+                    }
+                    return
+                }
                 guard self.store.isSidebarVisible,
+                      self.store.activeCardDrag == nil,
                       !self.store.snapshot.settings.keepSidebarOpen,
                       !self.store.isSettingsPresented
                 else { return }
@@ -679,21 +692,46 @@ public final class EdgePanelController: NSObject {
             return event
         }
 
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == KeyCode.escapeKey else { return }
+            Task { @MainActor in
+                guard let self, self.store.activeCardDrag != nil else { return }
+                self.store.cancelCardDrag()
+            }
+        }
+
         globalHoverMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.mouseMoved, .leftMouseDragged]
         ) { [weak self] event in
             let isDragEvent = event.type == .leftMouseDragged
             Task { @MainActor in
-                self?.processLivePointerEvent(isDragEvent: isDragEvent)
+                guard let self else { return }
+                if isDragEvent && self.store.activeCardDrag != nil {
+                    self.updateActiveCardDragFromScreenPointer()
+                    return
+                }
+                self.processLivePointerEvent(isDragEvent: isDragEvent)
             }
         }
 
         localHoverMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged]
+            matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]
         ) { [weak self] event in
-            let isDragEvent = event.type == .leftMouseDragged
+            let eventType = event.type
             Task { @MainActor in
-                self?.processLivePointerEvent(isDragEvent: isDragEvent)
+                guard let self else { return }
+                if self.store.activeCardDrag != nil {
+                    if eventType == .leftMouseDragged {
+                        self.updateActiveCardDragFromScreenPointer()
+                    } else if eventType == .leftMouseUp {
+                        let inside = NSMouseInRect(NSEvent.mouseLocation, self.panel.frame, false)
+                        self.store.finishCardDrag(insidePanel: inside)
+                    }
+                    return
+                }
+                if eventType != .leftMouseUp {
+                    self.processLivePointerEvent(isDragEvent: eventType == .leftMouseDragged)
+                }
             }
             return event
         }
@@ -725,14 +763,18 @@ public final class EdgePanelController: NSObject {
         charactersIgnoringModifiers: String?,
         modifiers: NSEvent.ModifierFlags
     ) -> Bool {
+        let isEditingText = store.isTextInputActive || panel.isKeyWindow
+
         if modifiers == .command {
             if keyCode == KeyCode.deleteKey {
-                if store.isOnFolderList,
-                   store.editingFolderId == nil,
-                   !panel.isKeyWindow,
-                   let selectedId = store.selectedFolderId
-                {
-                    store.requestDeleteFolder(selectedId)
+                guard !isEditingText else { return false }
+                if store.isOnFolderList {
+                    if store.editingFolderId == nil, let selectedId = store.selectedFolderId {
+                        store.requestDeleteFolder(selectedId)
+                        return true
+                    }
+                } else if let targetId = store.focusedBlockId ?? store.snapshot.blocks.first?.id {
+                    store.deleteBlock(targetId)
                     return true
                 }
                 return false
@@ -772,6 +814,22 @@ public final class EdgePanelController: NSObject {
             }
         }
 
+        if modifiers == [.option, .command],
+           !store.isOnFolderList,
+           !isEditingText
+        {
+            switch keyCode {
+            case KeyCode.upArrow:
+                store.moveSelectedBlock(delta: -1)
+                return true
+            case KeyCode.downArrow:
+                store.moveSelectedBlock(delta: 1)
+                return true
+            default:
+                break
+            }
+        }
+
         if modifiers == [.command, .shift],
            charactersIgnoringModifiers?.lowercased() == "m",
            !store.isOnFolderList,
@@ -783,25 +841,47 @@ public final class EdgePanelController: NSObject {
             }
         }
 
-        if modifiers.isEmpty && store.isOnFolderList && store.editingFolderId == nil && !panel.isKeyWindow {
-            switch keyCode {
-            case KeyCode.upArrow:
-                store.moveFolderSelection(delta: -1)
-                return true
-            case KeyCode.downArrow:
-                store.moveFolderSelection(delta: 1)
-                return true
-            case KeyCode.returnKey, KeyCode.enterKey:
-                if let selectedId = store.selectedFolderId {
-                    store.openFolder(selectedId)
+        if modifiers.isEmpty && !isEditingText {
+            if store.isOnFolderList && store.editingFolderId == nil {
+                switch keyCode {
+                case KeyCode.upArrow:
+                    store.moveFolderSelection(delta: -1)
                     return true
+                case KeyCode.downArrow:
+                    store.moveFolderSelection(delta: 1)
+                    return true
+                case KeyCode.returnKey, KeyCode.enterKey:
+                    if let selectedId = store.selectedFolderId {
+                        store.openFolder(selectedId)
+                        return true
+                    }
+                default:
+                    break
                 }
-            default:
-                break
+            } else if !store.isOnFolderList {
+                switch keyCode {
+                case KeyCode.upArrow:
+                    store.moveBlockSelection(delta: -1)
+                    return true
+                case KeyCode.downArrow:
+                    store.moveBlockSelection(delta: 1)
+                    return true
+                case KeyCode.returnKey, KeyCode.enterKey:
+                    if let targetId = store.focusedBlockId ?? store.snapshot.blocks.first?.id {
+                        store.requestEditorFocus(for: targetId)
+                        return true
+                    }
+                default:
+                    break
+                }
             }
         }
 
         if keyCode == KeyCode.escapeKey {
+            if store.activeCardDrag != nil {
+                store.cancelCardDrag()
+                return true
+            }
             if store.editingFolderId != nil {
                 store.cancelFolderRename()
                 endTextInputFocus()
@@ -820,7 +900,8 @@ public final class EdgePanelController: NSObject {
                 endTextInputFocus()
                 return true
             }
-            if panel.isKeyWindow {
+            if store.isTextInputActive || panel.isKeyWindow {
+                store.setTextInputFocus(false)
                 endTextInputFocus()
                 return true
             }
@@ -834,6 +915,16 @@ public final class EdgePanelController: NSObject {
             }
         }
         return false
+    }
+
+    private func updateActiveCardDragFromScreenPointer() {
+        let screenPoint = NSEvent.mouseLocation
+        let panelFrame = panel.frame
+        let sidebarPoint = CGPoint(
+            x: screenPoint.x - panelFrame.minX,
+            y: panelFrame.maxY - screenPoint.y
+        )
+        store.updateCardDrag(pointerLocation: sidebarPoint)
     }
 
     private func processLivePointerEvent(isDragEvent: Bool) {

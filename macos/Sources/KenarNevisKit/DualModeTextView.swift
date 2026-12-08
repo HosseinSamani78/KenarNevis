@@ -16,6 +16,7 @@ extension NSAttributedString.Key {
     static let kenarInlineStrikethrough = NSAttributedString.Key("kenar.inlineStrikethrough")
     static let kenarLinkURL = NSAttributedString.Key("kenar.linkURL")
     static let kenarIsBareURL = NSAttributedString.Key("kenar.isBareURL")
+    public static let kenarSearchMatch = NSAttributedString.Key("kenar.searchMatch")
 }
 
 /// Unicode Bidi Isolate markers preventing embedded LTR runs (inline code, URLs, `#rrggbb`)
@@ -294,6 +295,7 @@ public final class DualModeNSTextView: NSTextView {
     public var isDarkMode: Bool = false
     public var onFocusAcquired: (() -> Void)?
     public var onToggleChecklistLine: ((UInt32) -> Void)?
+    public var onCardDragInitiated: ((CGPoint) -> Void)?
     public var onOpenURL: ((URL) -> Void)? = { url in
         NSWorkspace.shared.open(url)
     }
@@ -455,8 +457,126 @@ public final class DualModeNSTextView: NSTextView {
             return
         }
 
+        // 3. Card drag-reorder initiation (§5.6.1, D10):
+        //    - Title area / empty padding: immediate drag on pointer move (> 4pt).
+        //    - Body text (when not editing): 300ms press-and-hold initiates drag; dragging sooner selects text.
+        //    - While editing: title area only.
+        if event.clickCount == 1,
+           let onCardDragInitiated,
+           let window
+        {
+            let isEditing = (window.firstResponder === self)
+            let zone = classifyDragZone(atViewPoint: localPoint)
+            let allowImmediate = CardDragGesturePolicy.canStartImmediateDrag(zone: zone, isEditing: isEditing)
+            let allowHold = CardDragGesturePolicy.canStartHoldDrag(zone: zone, isEditing: isEditing)
+
+            if allowImmediate || allowHold {
+                let startWindowPoint = event.locationInWindow
+                let deadline = Date().addingTimeInterval(CardDragMetrics.holdToDragDuration)
+                var shouldPassThroughToTextSelection = false
+                var didReleaseAsClick = false
+                var didStartCardDrag = false
+                var dragStartSidebarPoint = CGPoint(
+                    x: startWindowPoint.x,
+                    y: window.frame.height - startWindowPoint.y
+                )
+
+                while true {
+                    let remaining = deadline.timeIntervalSinceNow
+                    if remaining <= 0 {
+                        if allowHold {
+                            didStartCardDrag = true
+                        }
+                        break
+                    }
+                    guard let nextEvent = window.nextEvent(
+                        matching: [.leftMouseDragged, .leftMouseUp],
+                        until: deadline,
+                        inMode: .eventTracking,
+                        dequeue: true
+                    ) else {
+                        if allowHold {
+                            didStartCardDrag = true
+                        }
+                        break
+                    }
+
+                    if nextEvent.type == .leftMouseUp {
+                        didReleaseAsClick = true
+                        break
+                    }
+
+                    if nextEvent.type == .leftMouseDragged {
+                        let current = nextEvent.locationInWindow
+                        let dist = hypot(current.x - startWindowPoint.x, current.y - startWindowPoint.y)
+                        if dist >= CardDragMetrics.dragMovementThreshold {
+                            if allowImmediate {
+                                dragStartSidebarPoint = CGPoint(
+                                    x: current.x,
+                                    y: window.frame.height - current.y
+                                )
+                                didStartCardDrag = true
+                            } else {
+                                shouldPassThroughToTextSelection = true
+                            }
+                            break
+                        }
+                    }
+                }
+
+                if didStartCardDrag {
+                    onCardDragInitiated(dragStartSidebarPoint)
+                    return
+                }
+
+                if didReleaseAsClick {
+                    onFocusAcquired?()
+                    window.makeFirstResponder(self)
+                    let idx = characterIndexForInsertion(at: localPoint)
+                    setSelectedRange(NSRange(location: idx, length: 0))
+                    return
+                }
+
+                if shouldPassThroughToTextSelection {
+                    onFocusAcquired?()
+                    super.mouseDown(with: event)
+                    return
+                }
+            }
+        }
+
         onFocusAcquired?()
         super.mouseDown(with: event)
+    }
+
+    /// Classifies a view-coordinate pointer location inside the text view into `.titleArea`,
+    /// `.emptyPadding`, or `.bodyText` for card drag initiation (`§5.6.1`).
+    public func classifyDragZone(atViewPoint viewPoint: NSPoint) -> CardDragStartZone {
+        guard let storage = textStorage,
+              let layoutManager,
+              let textContainer,
+              storage.length > 0
+        else {
+            return .emptyPadding
+        }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let containerPoint = NSPoint(
+            x: viewPoint.x - textContainerOrigin.x,
+            y: viewPoint.y - textContainerOrigin.y
+        )
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        if containerPoint.y > usedRect.maxY + 2.0 || containerPoint.y < 0 {
+            return .emptyPadding
+        }
+
+        // First line fragment (title line) is always draggable.
+        let firstLineRect = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        if containerPoint.y <= firstLineRect.maxY + 2.0 {
+            return .titleArea
+        }
+
+        return .bodyText
     }
 
     /// Hit-tests a point in view coordinates against rendered `ChecklistCheckboxAttachment` badges.
@@ -638,7 +758,8 @@ public enum DualModeMarkdownStyler {
         effectiveDirection: WritingDirection,
         tint: AccentTint = .none,
         isDarkMode: Bool = false,
-        numeralKind: NumeralKind = .persian
+        numeralKind: NumeralKind = .persian,
+        searchQuery: String = ""
     ) {
         guard let storage = textView.textStorage else { return }
 
@@ -675,6 +796,7 @@ public enum DualModeMarkdownStyler {
             )
             storage.beginEditing()
             storage.setAttributedString(rendered)
+            applySearchHighlights(to: storage, query: searchQuery, isDarkMode: isDarkMode)
             storage.endEditing()
             textView.lastStyledStorageString = storage.string
             textView.rebuildChecklistAccessibilityElements()
@@ -690,6 +812,7 @@ public enum DualModeMarkdownStyler {
             )
             storage.beginEditing()
             storage.setAttributedString(styled)
+            applySearchHighlights(to: storage, query: searchQuery, isDarkMode: isDarkMode)
             storage.endEditing()
             textView.lastStyledStorageString = storage.string
             textView.checklistAccessibilityElements = []
@@ -711,6 +834,32 @@ public enum DualModeMarkdownStyler {
             .paragraphStyle: defaultPara,
         ]
         textView.needsDisplay = true
+    }
+
+    private static func applySearchHighlights(
+        to attributed: NSMutableAttributedString,
+        query: String,
+        isDarkMode: Bool
+    ) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, attributed.length > 0 else { return }
+
+        let nsString = attributed.string as NSString
+        let highlightColor = KenarPalette.searchMatchNSColor(isDarkMode: isDarkMode)
+        var searchLocation = 0
+        while searchLocation < nsString.length {
+            let remaining = NSRange(location: searchLocation, length: nsString.length - searchLocation)
+            let found = nsString.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive], range: remaining)
+            guard found.location != NSNotFound, found.length > 0 else { break }
+            attributed.addAttributes(
+                [
+                    .backgroundColor: highlightColor,
+                    .kenarSearchMatch: true,
+                ],
+                range: found
+            )
+            searchLocation = found.location + found.length
+        }
     }
 
     // MARK: - Rendered AttributedString Builder (Zero Hidden-Syntax Hack)
@@ -1588,6 +1737,7 @@ public struct DualModeTextView: NSViewRepresentable {
     public let tint: AccentTint
     public let isDarkMode: Bool
     public let numeralKind: NumeralKind
+    public let searchQuery: String
     public let isBlockFocused: Bool
     public let isOverflowing: Bool
     public let availableWidth: CGFloat
@@ -1598,6 +1748,7 @@ public struct DualModeTextView: NSViewRepresentable {
     public let onEditorFocusConsumed: () -> Void
     public let onMarkdownChanged: (String) -> Void
     public let onToggleChecklistLine: (UInt32) -> Void
+    public let onCardDragInitiated: ((CGPoint) -> Void)?
 
     public init(
         markdown: String,
@@ -1608,6 +1759,7 @@ public struct DualModeTextView: NSViewRepresentable {
         tint: AccentTint = .none,
         isDarkMode: Bool = false,
         numeralKind: NumeralKind = .persian,
+        searchQuery: String = "",
         isBlockFocused: Bool,
         isOverflowing: Bool = false,
         availableWidth: CGFloat = 260,
@@ -1617,7 +1769,8 @@ public struct DualModeTextView: NSViewRepresentable {
         onFocusEnded: @escaping () -> Void = {},
         onEditorFocusConsumed: @escaping () -> Void = {},
         onMarkdownChanged: @escaping (String) -> Void,
-        onToggleChecklistLine: @escaping (UInt32) -> Void
+        onToggleChecklistLine: @escaping (UInt32) -> Void,
+        onCardDragInitiated: ((CGPoint) -> Void)? = nil
     ) {
         self.markdown = markdown
         self.editMode = editMode
@@ -1627,6 +1780,7 @@ public struct DualModeTextView: NSViewRepresentable {
         self.tint = tint
         self.isDarkMode = isDarkMode
         self.numeralKind = numeralKind
+        self.searchQuery = searchQuery
         self.isBlockFocused = isBlockFocused
         self.isOverflowing = isOverflowing
         self.availableWidth = availableWidth
@@ -1637,6 +1791,7 @@ public struct DualModeTextView: NSViewRepresentable {
         self.onEditorFocusConsumed = onEditorFocusConsumed
         self.onMarkdownChanged = onMarkdownChanged
         self.onToggleChecklistLine = onToggleChecklistLine
+        self.onCardDragInitiated = onCardDragInitiated
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -1673,6 +1828,7 @@ public struct DualModeTextView: NSViewRepresentable {
         textView.editMode = editMode
         textView.onFocusAcquired = onFocusAcquired
         textView.onToggleChecklistLine = onToggleChecklistLine
+        textView.onCardDragInitiated = onCardDragInitiated
 
         DualModeMarkdownStyler.applyStyling(
             to: textView,
@@ -1683,7 +1839,8 @@ public struct DualModeTextView: NSViewRepresentable {
             effectiveDirection: effectiveDirection,
             tint: tint,
             isDarkMode: isDarkMode,
-            numeralKind: numeralKind
+            numeralKind: numeralKind,
+            searchQuery: searchQuery
         )
 
         scrollView.documentView = textView
@@ -1708,6 +1865,7 @@ public struct DualModeTextView: NSViewRepresentable {
         textView.editMode = editMode
         textView.onFocusAcquired = onFocusAcquired
         textView.onToggleChecklistLine = onToggleChecklistLine
+        textView.onCardDragInitiated = onCardDragInitiated
 
         let signatureChanged = context.coordinator.lastAppliedSignature != styleSignature
         let externalMarkdownChanged = markdown != context.coordinator.lastSerializedMarkdown
@@ -1754,7 +1912,7 @@ public struct DualModeTextView: NSViewRepresentable {
     }
 
     private var styleSignature: String {
-        "\(editMode)|\(globalPairing.persianFamily)|\(globalPairing.latinFamily)|\(globalPairing.fontSize)|\(globalPairing.lineSpacing)|\(globalPairing.writingDirection)|\(String(describing: blockOverride))|\(effectiveDirection)|\(tint)|\(isDarkMode)|\(numeralKind)"
+        "\(editMode)|\(globalPairing.persianFamily)|\(globalPairing.latinFamily)|\(globalPairing.fontSize)|\(globalPairing.lineSpacing)|\(globalPairing.writingDirection)|\(String(describing: blockOverride))|\(effectiveDirection)|\(tint)|\(isDarkMode)|\(numeralKind)|\(searchQuery)"
     }
 
     @MainActor
@@ -1816,7 +1974,8 @@ public struct DualModeTextView: NSViewRepresentable {
                     effectiveDirection: parent.effectiveDirection,
                     tint: parent.tint,
                     isDarkMode: parent.isDarkMode,
-                    numeralKind: parent.numeralKind
+                    numeralKind: parent.numeralKind,
+                    searchQuery: parent.searchQuery
                 )
                 isProgrammaticUpdate = false
                 lastSerializedMarkdown = updated
@@ -1845,7 +2004,8 @@ public struct DualModeTextView: NSViewRepresentable {
                         effectiveDirection: parent.effectiveDirection,
                         tint: parent.tint,
                         isDarkMode: parent.isDarkMode,
-                        numeralKind: parent.numeralKind
+                        numeralKind: parent.numeralKind,
+                        searchQuery: parent.searchQuery
                     )
                     let maxLen = textView.textStorage?.length ?? 0
                     if savedSelection.location + savedSelection.length <= maxLen {
