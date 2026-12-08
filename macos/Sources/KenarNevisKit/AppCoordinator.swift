@@ -72,7 +72,7 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusItemIcon(for side: EdgeSide) {
-        let symbolName = side == .right ? "sidebar.trailing" : "sidebar.leading"
+        let symbolName = side == .right ? "sidebar.right" : "sidebar.left"
         if let image = NSImage(
             systemSymbolName: symbolName,
             accessibilityDescription: "KenarNevis"
@@ -94,8 +94,7 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func presentStatusContextMenu() {
-        guard let statusItem else { return }
+    public func buildStatusMenu(for store: WorkspaceStore) -> NSMenu {
         let strings = store.snapshot.strings
         let shortcutLabel = GlobalHotkeyRegistrar.parse(
             spec: store.snapshot.settings.globalHotkey
@@ -103,13 +102,27 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
 
         let menu = NSMenu()
 
+        let visibilityTitle = store.isSidebarVisible
+            ? strings.menuHideSidebar
+            : strings.menuShowSidebar
         let toggleItem = NSMenuItem(
-            title: "\(strings.menuToggleSidebar)  (\(shortcutLabel))",
+            title: "\(visibilityTitle)  (\(shortcutLabel))",
             action: #selector(menuToggleSidebar),
             keyEquivalent: ""
         )
         toggleItem.target = self
         menu.addItem(toggleItem)
+
+        let pinItem = NSMenuItem(
+            title: strings.menuPinSidebar,
+            action: #selector(menuTogglePin),
+            keyEquivalent: ""
+        )
+        pinItem.target = self
+        pinItem.state = store.snapshot.settings.keepSidebarOpen ? .on : .off
+        menu.addItem(pinItem)
+
+        menu.addItem(.separator())
 
         let newBlockItem = NSMenuItem(
             title: strings.menuNewBlock,
@@ -137,6 +150,12 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
+        return menu
+    }
+
+    private func presentStatusContextMenu() {
+        guard let statusItem, let store else { return }
+        let menu = buildStatusMenu(for: store)
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
@@ -144,6 +163,10 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
 
     @objc private func menuToggleSidebar() {
         panelController?.toggleSidebar()
+    }
+
+    @objc private func menuTogglePin() {
+        store?.toggleKeepSidebarOpen()
     }
 
     @objc private func menuCreateBlock() {

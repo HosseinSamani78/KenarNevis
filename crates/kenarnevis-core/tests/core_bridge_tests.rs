@@ -202,3 +202,58 @@ fn test_edit_mode_font_override_settings_and_exported_helpers() {
     );
     assert_eq!(format_numerals("2026".into(), NumeralKind::Persian), "۲۰۲۶");
 }
+
+#[test]
+fn test_default_global_hotkey_is_opt_cmd_n_and_menu_strings_are_localized() {
+    let dir = tempdir().expect("create temp root");
+    let engine = KenarNevisEngine::open(
+        dir.path().join("cfg").to_string_lossy().into_owned(),
+        Some(dir.path().join("vault").to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let fa_snap = engine.snapshot();
+    assert_eq!(
+        fa_snap.settings.global_hotkey, "opt+cmd+n",
+        "default global shortcut must be ⌥⌘N (opt+cmd+n)"
+    );
+    assert!(
+        !fa_snap.strings.menu_show_sidebar.is_empty(),
+        "Persian Show menu string must be non-empty"
+    );
+    assert!(
+        !fa_snap.strings.menu_hide_sidebar.is_empty(),
+        "Persian Hide menu string must be non-empty"
+    );
+    assert!(
+        !fa_snap.strings.menu_pin_sidebar.is_empty(),
+        "Persian Pin menu string must be non-empty"
+    );
+    assert!(
+        !fa_snap.strings.search_button_label.is_empty(),
+        "Persian Search accessibility label must be non-empty"
+    );
+
+    let mut en_settings = fa_snap.settings;
+    en_settings.ui_locale = UiLocale::En;
+    let en_snap = engine
+        .update_settings(en_settings)
+        .expect("switch to English locale");
+    assert_eq!(
+        en_snap.strings.menu_show_sidebar, "Show KenarNevis",
+        "English Show menu label must match"
+    );
+    assert_eq!(
+        en_snap.strings.menu_hide_sidebar, "Hide KenarNevis",
+        "English Hide menu label must match"
+    );
+    assert_eq!(
+        en_snap.strings.menu_pin_sidebar, "Pin KenarNevis",
+        "English Pin menu label must match"
+    );
+    assert_eq!(
+        en_snap.strings.search_button_label, "Search",
+        "English Search accessibility label must match"
+    );
+}

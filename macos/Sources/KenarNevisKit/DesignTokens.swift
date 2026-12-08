@@ -3,34 +3,170 @@ import QuartzCore
 import SwiftUI
 import KenarNevisCoreBindings
 
-/// Named motion & material primitives adhering to Apple platform spring & accessibility conventions.
+/// Shared layout and hit-target metrics for the floating `EdgeSidebar` chrome (`docs/specs/edge-sidebar-shell.md`).
+public enum KenarChromeMetrics {
+    public static let outerInset: CGFloat = 8
+    public static let cardGap: CGFloat = 10
+    public static let headerHeight: CGFloat = 52
+    public static let bodyCardCornerRadius: CGFloat = 20
+    public static let noteCardCornerRadius: CGFloat = 16
+    public static let headerButtonDiameter: CGFloat = 32
+    public static let toolbarButtonDiameter: CGFloat = 30
+    public static let minimumHitTarget: CGFloat = 28
+}
+
+/// Named motion primitives adhering to Apple platform spring & accessibility conventions.
 public enum KenarMotion {
+    public static let panelSpringResponse: Double = 0.35
+    public static let panelSpringDamping: Double = 0.88
+    public static let reduceMotionCrossfadeDuration: TimeInterval = 0.15
+
+    public enum PanelTransitionStyle: Equatable, Sendable {
+        case spring(response: Double, damping: Double)
+        case crossfade(duration: TimeInterval)
+    }
+
+    public static var panelSpring: Spring {
+        Spring(response: panelSpringResponse, dampingRatio: panelSpringDamping)
+    }
+
+    public static func panelTransitionStyle(reduceMotion: Bool) -> PanelTransitionStyle {
+        if reduceMotion {
+            return .crossfade(duration: reduceMotionCrossfadeDuration)
+        }
+        return .spring(response: panelSpringResponse, damping: panelSpringDamping)
+    }
+
     public static func tapTransition(reduceMotion: Bool) -> Animation {
-        reduceMotion ? .linear(duration: 0.12) : .smooth(duration: 0.32)
+        reduceMotion ? .easeInOut(duration: reduceMotionCrossfadeDuration) : .smooth(duration: 0.32)
     }
 
     public static func briskControl(reduceMotion: Bool) -> Animation {
-        reduceMotion ? .linear(duration: 0.1) : .snappy(duration: 0.24)
+        reduceMotion ? .easeInOut(duration: reduceMotionCrossfadeDuration) : .snappy(duration: 0.24)
     }
 
     public static func dragSettle(reduceMotion: Bool) -> Animation {
-        reduceMotion ? .linear(duration: 0.12) : .spring(duration: 0.34, bounce: 0.15)
-    }
-
-    public static func panelSlideDuration(reduceMotion: Bool) -> TimeInterval {
-        reduceMotion ? 0.12 : 0.28
-    }
-
-    public static var criticallyDampedTiming: CAMediaTimingFunction {
-        CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        reduceMotion
+            ? .easeInOut(duration: reduceMotionCrossfadeDuration)
+            : .spring(duration: 0.34, bounce: 0.15)
     }
 }
 
+/// Interruptible 1D spring integrator driven by `KenarMotion.panelSpring` (`response 0.35, damping 0.88`).
+/// Retargeting mid-flight preserves live position and velocity so show/hide reversals never jump.
+public struct EdgePanelSpringState: Equatable, Sendable {
+    public private(set) var position: Double
+    public private(set) var velocity: Double
+    public private(set) var target: Double
+
+    private static let positionEpsilon: Double = 0.25
+    private static let velocityEpsilon: Double = 1.0
+
+    public init(position: Double, target: Double, velocity: Double = 0) {
+        self.position = position
+        self.target = target
+        self.velocity = velocity
+    }
+
+    public var isSettled: Bool {
+        abs(target - position) <= Self.positionEpsilon && abs(velocity) <= Self.velocityEpsilon
+    }
+
+    public mutating func retarget(to newTarget: Double) {
+        target = newTarget
+    }
+
+    @discardableResult
+    public mutating func step(deltaTime: TimeInterval) -> Double {
+        let clampedDelta = max(0.0, min(deltaTime, 1.0 / 20.0))
+        if clampedDelta > 0 {
+            KenarMotion.panelSpring.update(
+                value: &position,
+                velocity: &velocity,
+                target: target,
+                deltaTime: clampedDelta
+            )
+        }
+        if isSettled {
+            position = target
+            velocity = 0
+        }
+        return position
+    }
+}
+
+/// Accessibility-aware surface resolution for macOS 15–25 material fallbacks and non-glass content cards.
+public enum KenarSurfaceStyle {
+    public enum SurfaceRole: Equatable, Sendable {
+        case chromeCard
+        case chromeButton
+        case contentCard
+        case openBar
+    }
+
+    public enum SurfaceBacking: Equatable, Sendable {
+        case regularMaterial
+        case thinMaterial
+        case opaqueWindowBackground
+        case opaqueControlBackground
+    }
+
+    public struct ResolvedFallback: Equatable, Sendable {
+        public let backing: SurfaceBacking
+        public let borderLineWidth: CGFloat
+        public let borderOpacity: Double
+        public let usesSemanticBorderEmphasis: Bool
+        public let shadowOpacity: Double
+    }
+
+    public static func resolveFallback(
+        role: SurfaceRole,
+        reduceTransparency: Bool,
+        increasedContrast: Bool
+    ) -> ResolvedFallback {
+        let backing: SurfaceBacking = switch (role, reduceTransparency) {
+        case (.chromeCard, true):
+            .opaqueWindowBackground
+        case (.chromeButton, true), (.contentCard, true), (.openBar, true):
+            .opaqueControlBackground
+        case (.chromeButton, false):
+            .thinMaterial
+        case (.chromeCard, false), (.contentCard, false), (.openBar, false):
+            .regularMaterial
+        }
+
+        let baseBorderWidth: CGFloat = role == .chromeCard ? 0.75 : 1.0
+        let borderLineWidth: CGFloat = increasedContrast ? max(1.5, baseBorderWidth * 1.75) : baseBorderWidth
+        let borderOpacity: Double = increasedContrast ? 0.65 : 0.35
+        let shadowOpacity: Double = switch role {
+        case .chromeCard: 0.22
+        case .contentCard: 0.08
+        case .chromeButton, .openBar: 0.14
+        }
+
+        return ResolvedFallback(
+            backing: backing,
+            borderLineWidth: borderLineWidth,
+            borderOpacity: borderOpacity,
+            usesSemanticBorderEmphasis: increasedContrast,
+            shadowOpacity: shadowOpacity
+        )
+    }
+
+    public static func borderColor(for resolved: ResolvedFallback) -> Color {
+        if resolved.usesSemanticBorderEmphasis {
+            return Color.primary.opacity(resolved.borderOpacity)
+        }
+        return Color(nsColor: .separatorColor).opacity(resolved.borderOpacity)
+    }
+}
+
+/// Semantic color palette for `NoteBlock` tints without hard-coded color literals.
 public enum KenarPalette {
     public static func cardFill(for tint: AccentTint, isFocused: Bool) -> Color {
         switch tint {
         case .neutral:
-            return Color.primary.opacity(isFocused ? 0.08 : 0.05)
+            return Color.primary.opacity(isFocused ? 0.06 : 0.02)
         case .amber:
             return Color.orange.opacity(isFocused ? 0.18 : 0.12)
         case .sage:
@@ -44,15 +180,22 @@ public enum KenarPalette {
         }
     }
 
-    public static func cardStroke(for tint: AccentTint, isFocused: Bool) -> Color {
+    public static func cardStroke(
+        for tint: AccentTint,
+        isFocused: Bool,
+        increasedContrast: Bool = false
+    ) -> Color {
         if isFocused {
-            return accentDot(for: tint).opacity(0.65)
+            return accentDot(for: tint).opacity(increasedContrast ? 0.90 : 0.65)
+        }
+        if increasedContrast {
+            return Color.primary.opacity(0.45)
         }
         switch tint {
         case .neutral:
-            return Color.primary.opacity(0.10)
+            return Color(nsColor: .separatorColor).opacity(0.45)
         default:
-            return accentDot(for: tint).opacity(0.28)
+            return accentDot(for: tint).opacity(0.30)
         }
     }
 
@@ -68,84 +211,287 @@ public enum KenarPalette {
     }
 }
 
-/// AppKit backing container for EdgeSidebar: adopts `NSGlassEffectView` on macOS 26+ and
-/// `NSVisualEffectView` (`.sidebar`) on macOS 15 without stacking glass-on-glass inside content.
-@MainActor
-public final class SidebarBackdropContainerView: NSView {
-    public let contentHostView = NSView()
+/// Single shared shape fill switching between system Material and Reduce-Transparency opaque backings.
+private struct SemanticBackingFill<S: Shape>: View {
+    let shape: S
+    let backing: KenarSurfaceStyle.SurfaceBacking
 
-    public override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setupBackdrop()
-    }
-
-    public required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setupBackdrop()
-    }
-
-    private func setupBackdrop() {
-        wantsLayer = true
-        layer?.masksToBounds = false
-
-        contentHostView.translatesAutoresizingMaskIntoConstraints = false
-
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView(frame: bounds)
-            glassView.translatesAutoresizingMaskIntoConstraints = false
-            glassView.cornerRadius = 20
-            glassView.contentView = contentHostView
-            addSubview(glassView)
-            NSLayoutConstraint.activate([
-                glassView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                glassView.topAnchor.constraint(equalTo: topAnchor),
-                glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-        } else {
-            let effectView = NSVisualEffectView(frame: bounds)
-            effectView.translatesAutoresizingMaskIntoConstraints = false
-            effectView.material = .sidebar
-            effectView.blendingMode = .behindWindow
-            effectView.state = .active
-            effectView.wantsLayer = true
-            effectView.layer?.cornerRadius = 20
-            effectView.layer?.masksToBounds = true
-            effectView.layer?.borderWidth = 1
-            effectView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
-            addSubview(effectView)
-            effectView.addSubview(contentHostView)
-            NSLayoutConstraint.activate([
-                effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                effectView.topAnchor.constraint(equalTo: topAnchor),
-                effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
-                contentHostView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-                contentHostView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-                contentHostView.topAnchor.constraint(equalTo: effectView.topAnchor),
-                contentHostView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
-            ])
+    var body: some View {
+        switch backing {
+        case .regularMaterial:
+            shape.fill(.regularMaterial)
+        case .thinMaterial:
+            shape.fill(.thinMaterial)
+        case .opaqueWindowBackground:
+            shape.fill(Color(nsColor: .windowBackgroundColor))
+        case .opaqueControlBackground:
+            shape.fill(Color(nsColor: .controlBackgroundColor))
         }
-    }
-
-    public func embedSwiftUIView<V: View>(_ rootView: V) {
-        for sub in contentHostView.subviews {
-            sub.removeFromSuperview()
-        }
-        let hosting = NSHostingView(rootView: rootView)
-        hosting.translatesAutoresizingMaskIntoConstraints = false
-        contentHostView.addSubview(hosting)
-        NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: contentHostView.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: contentHostView.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: contentHostView.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: contentHostView.bottomAnchor),
-        ])
     }
 }
 
-/// Standalone capsule modifier for the floating OpenBar screen-edge trigger.
+/// Renders a semantic Material or Reduce-Transparency opaque backing inside an `InsettableShape`.
+private struct SemanticFallbackSurface<S: InsettableShape>: View {
+    let shape: S
+    let role: KenarSurfaceStyle.SurfaceRole
+    let shadowRadius: CGFloat
+    let shadowY: CGFloat
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let resolved = KenarSurfaceStyle.resolveFallback(
+            role: role,
+            reduceTransparency: reduceTransparency,
+            increasedContrast: contrast == .increased
+        )
+
+        SemanticBackingFill(shape: shape, backing: resolved.backing)
+            .overlay {
+                shape.strokeBorder(
+                    KenarSurfaceStyle.borderColor(for: resolved),
+                    lineWidth: resolved.borderLineWidth
+                )
+            }
+            .shadow(
+                color: Color(nsColor: .shadowColor).opacity(resolved.shadowOpacity),
+                radius: shadowRadius,
+                x: 0,
+                y: shadowY
+            )
+    }
+}
+
+/// Shared floating chrome surface primitive: Liquid Glass on macOS 26+ (letting the system adapt
+/// Reduce Transparency and Increase Contrast natively) and semantic Material fallback on macOS 15–25.
+public struct KenarChromeSurfaceModifier<S: InsettableShape>: ViewModifier {
+    public let shape: S
+    public let shadowRadius: CGFloat
+    public let shadowY: CGFloat
+
+    public init(shape: S, shadowRadius: CGFloat = 8, shadowY: CGFloat = 3) {
+        self.shape = shape
+        self.shadowRadius = shadowRadius
+        self.shadowY = shadowY
+    }
+
+    public func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background {
+                    SemanticFallbackSurface(
+                        shape: shape,
+                        role: .chromeCard,
+                        shadowRadius: shadowRadius,
+                        shadowY: shadowY
+                    )
+                }
+        }
+    }
+}
+
+/// Shared content-card surface primitive for `NoteBlock` cards. Never uses Liquid Glass so text
+/// stays legible and glass is never stacked on glass.
+public struct KenarContentCardSurfaceModifier: ViewModifier {
+    public let cornerRadius: CGFloat
+    public let tint: AccentTint
+    public let isFocused: Bool
+    public let isDropTarget: Bool
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    public init(
+        cornerRadius: CGFloat = KenarChromeMetrics.noteCardCornerRadius,
+        tint: AccentTint,
+        isFocused: Bool,
+        isDropTarget: Bool
+    ) {
+        self.cornerRadius = cornerRadius
+        self.tint = tint
+        self.isFocused = isFocused
+        self.isDropTarget = isDropTarget
+    }
+
+    public func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let increasedContrast = contrast == .increased
+        let resolved = KenarSurfaceStyle.resolveFallback(
+            role: .contentCard,
+            reduceTransparency: reduceTransparency,
+            increasedContrast: increasedContrast
+        )
+        let strokeColor: Color = isDropTarget
+            ? Color.accentColor
+            : KenarPalette.cardStroke(
+                for: tint,
+                isFocused: isFocused,
+                increasedContrast: increasedContrast
+            )
+        let strokeWidth: CGFloat = isDropTarget ? 2 : (increasedContrast ? 1.5 : 1)
+
+        content
+            .background {
+                ZStack {
+                    SemanticBackingFill(shape: shape, backing: resolved.backing)
+                    shape.fill(KenarPalette.cardFill(for: tint, isFocused: isFocused))
+                }
+            }
+            .overlay {
+                shape.strokeBorder(strokeColor, lineWidth: strokeWidth)
+            }
+            .clipShape(shape)
+            .shadow(
+                color: Color(nsColor: .shadowColor).opacity(resolved.shadowOpacity),
+                radius: 4,
+                x: 0,
+                y: 1
+            )
+    }
+}
+
+/// Groups adjacent glass controls inside a shared `GlassEffectContainer` on macOS 26+
+/// while preserving standard layout on macOS 15–25.
+public struct KenarGlassGroup<Content: View>: View {
+    public let spacing: CGFloat?
+    @ViewBuilder private let content: () -> Content
+
+    public init(spacing: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    public var body: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
+private struct CircularGlassButtonSurfaceModifier: ViewModifier {
+    let isActive: Bool
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .glassEffect(
+                    (isActive ? Glass.regular.tint(.accentColor) : Glass.regular).interactive(),
+                    in: .circle
+                )
+                .contentShape(.circle)
+        } else {
+            let resolved = KenarSurfaceStyle.resolveFallback(
+                role: .chromeButton,
+                reduceTransparency: reduceTransparency,
+                increasedContrast: contrast == .increased
+            )
+            content
+                .background {
+                    ZStack {
+                        SemanticBackingFill(shape: Circle(), backing: resolved.backing)
+                        if isActive {
+                            Circle().fill(Color.accentColor.opacity(0.16))
+                        }
+                    }
+                }
+                .overlay {
+                    Circle().strokeBorder(
+                        isActive
+                            ? Color.accentColor.opacity(0.55)
+                            : KenarSurfaceStyle.borderColor(for: resolved),
+                        lineWidth: resolved.borderLineWidth
+                    )
+                }
+                .contentShape(.circle)
+        }
+    }
+}
+
+/// Circular glass icon button (`32pt` default, guaranteed `≥28pt` hit target) using Liquid Glass
+/// on macOS 26+ and a semantic Material/opaque fallback on macOS 15–25.
+public struct KenarCircularGlassButton: View {
+    public let systemImage: String
+    public let accessibilityLabel: String
+    public let helpText: String
+    public let diameter: CGFloat
+    public let symbolSize: CGFloat
+    public let isActive: Bool
+    public let action: () -> Void
+
+    public init(
+        systemImage: String,
+        accessibilityLabel: String,
+        helpText: String? = nil,
+        diameter: CGFloat = KenarChromeMetrics.headerButtonDiameter,
+        symbolSize: CGFloat = 13.5,
+        isActive: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.systemImage = systemImage
+        self.accessibilityLabel = accessibilityLabel
+        self.helpText = helpText ?? accessibilityLabel
+        self.diameter = max(KenarChromeMetrics.minimumHitTarget, diameter)
+        self.symbolSize = symbolSize
+        self.isActive = isActive
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: symbolSize, weight: .semibold))
+                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                .frame(width: diameter, height: diameter)
+                .modifier(CircularGlassButtonSurfaceModifier(isActive: isActive))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .help(helpText)
+    }
+}
+
+public extension View {
+    func kenarChromeSurface<S: InsettableShape>(
+        in shape: S,
+        shadowRadius: CGFloat = 8,
+        shadowY: CGFloat = 3
+    ) -> some View {
+        modifier(KenarChromeSurfaceModifier(shape: shape, shadowRadius: shadowRadius, shadowY: shadowY))
+    }
+
+    func kenarContentCardSurface(
+        cornerRadius: CGFloat = KenarChromeMetrics.noteCardCornerRadius,
+        tint: AccentTint,
+        isFocused: Bool,
+        isDropTarget: Bool
+    ) -> some View {
+        modifier(
+            KenarContentCardSurfaceModifier(
+                cornerRadius: cornerRadius,
+                tint: tint,
+                isFocused: isFocused,
+                isDropTarget: isDropTarget
+            )
+        )
+    }
+}
+
+/// Standalone capsule modifier for the floating `OpenBar` screen-edge trigger.
 public struct OpenBarGlassModifier: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     public init() {}
 
     public func body(content: Content) -> some View {
@@ -154,12 +500,19 @@ public struct OpenBarGlassModifier: ViewModifier {
                 .glassEffect(.regular.interactive(), in: .capsule)
                 .contentShape(.capsule)
         } else {
+            let resolved = KenarSurfaceStyle.resolveFallback(
+                role: .openBar,
+                reduceTransparency: reduceTransparency,
+                increasedContrast: contrast == .increased
+            )
             content
                 .background {
-                    Capsule()
-                        .fill(.regularMaterial)
+                    SemanticBackingFill(shape: Capsule(), backing: resolved.backing)
                         .overlay {
-                            Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1)
+                            Capsule().strokeBorder(
+                                KenarSurfaceStyle.borderColor(for: resolved),
+                                lineWidth: resolved.borderLineWidth
+                            )
                         }
                 }
                 .contentShape(.capsule)

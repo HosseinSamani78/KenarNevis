@@ -1,17 +1,59 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import KenarNevisCoreBindings
 
-/// Non-activating borderless floating NSPanel implementing the SideNotes-style `EdgeSidebar`.
+/// Borderless, non-activating floating `NSPanel` for `EdgeSidebar`.
+/// Remains non-key when displayed so it never steals focus from the frontmost app,
+/// becoming key only while a text input (note editing, search, or rename) is actively focused.
 @MainActor
-public final class EdgePanelController {
-    private final class SlidingPanel: NSPanel {
-        override var canBecomeKey: Bool { true }
-        override var canBecomeMain: Bool { false }
+public final class EdgeSidebarPanel: NSPanel {
+    public var isTextInputFocusAllowed: Bool = false
+    public var onResignKey: (() -> Void)?
+    public var onRelinquishKeyRequested: (() -> Void)?
+
+    public override var canBecomeKey: Bool { isTextInputFocusAllowed }
+    public override var canBecomeMain: Bool { false }
+
+    public override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            let hitView = contentView?.hitTest(event.locationInWindow)
+            if Self.viewRequiresTextInputKeyWindow(hitView) {
+                isTextInputFocusAllowed = true
+            } else if isKeyWindow {
+                onRelinquishKeyRequested?()
+            }
+        }
+        super.sendEvent(event)
     }
 
+    public override func resignKey() {
+        super.resignKey()
+        isTextInputFocusAllowed = false
+        onResignKey?()
+    }
+
+    public static func viewRequiresTextInputKeyWindow(_ view: NSView?) -> Bool {
+        var cursor = view
+        while let current = cursor {
+            if current is NSTextView || current is NSText {
+                return true
+            }
+            if let textField = current as? NSTextField, textField.isEditable {
+                return true
+            }
+            cursor = current.superview
+        }
+        return false
+    }
+}
+
+/// Manages the transparent floating `EdgeSidebar` `NSPanel`, its `8pt` screen-edge placement,
+/// non-stealing key-window focus lifecycle, and interruptible spring / Reduce Motion transitions.
+@MainActor
+public final class EdgePanelController: NSObject {
     public let panel: NSPanel
-    private let backdropView = SidebarBackdropContainerView()
+    private let sidebarPanel: EdgeSidebarPanel
     private let store: WorkspaceStore
     private let openBar: OpenBarController
     private var globalMouseMonitor: Any?
@@ -19,35 +61,82 @@ public final class EdgePanelController {
     private var screenObserver: NSObjectProtocol?
     private var hideGeneration: UInt64 = 0
 
+    private var activeSpring: EdgePanelSpringState?
+    private var springTargetFrame: NSRect = .zero
+    private var springDisplayLink: CADisplayLink?
+    private var lastDisplayLinkTimestamp: CFTimeInterval?
+    private var pendingHideGeneration: UInt64?
+
+    public private(set) var lastTransitionStyle: KenarMotion.PanelTransitionStyle?
+
     public init<Content: View>(store: WorkspaceStore, @ViewBuilder content: () -> Content) {
         self.store = store
 
-        let p = SlidingPanel(
+        let p = EdgeSidebarPanel(
             contentRect: NSRect(x: 0, y: 0, width: 392, height: 740),
-            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        p.isFloatingPanel = true
+        p.level = .floating
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = true
-        p.level = .floating
+        p.hasShadow = false
+        p.becomesKeyOnlyIfNeeded = true
         p.hidesOnDeactivate = false
         p.isMovableByWindowBackground = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        p.contentView = backdropView
+
+        let rootContainer = NSView(frame: NSRect(origin: .zero, size: p.frame.size))
+        rootContainer.wantsLayer = true
+        rootContainer.layer?.backgroundColor = NSColor.clear.cgColor
+        rootContainer.layer?.masksToBounds = false
+
+        let hosting = NSHostingView(rootView: content())
+        hosting.translatesAutoresizingMaskIntoConstraints = false
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        hosting.layer?.masksToBounds = false
+        rootContainer.addSubview(hosting)
+        NSLayoutConstraint.activate([
+            hosting.leadingAnchor.constraint(equalTo: rootContainer.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: rootContainer.trailingAnchor),
+            hosting.topAnchor.constraint(equalTo: rootContainer.topAnchor),
+            hosting.bottomAnchor.constraint(equalTo: rootContainer.bottomAnchor),
+        ])
+
+        p.contentView = rootContainer
+        self.sidebarPanel = p
         self.panel = p
         self.openBar = OpenBarController(edgeSide: store.snapshot.settings.edgeSide)
+
+        super.init()
+
         self.openBar.onActivate = { [weak self] in
             self?.showSidebar()
         }
+        self.sidebarPanel.onResignKey = { [weak self] in
+            self?.store.handleTextInputFocusEnded()
+        }
+        self.sidebarPanel.onRelinquishKeyRequested = { [weak self] in
+            self?.endTextInputFocus()
+        }
+        self.store.onTextInputFocusChanged = { [weak self] isActive in
+            guard let self else { return }
+            if isActive {
+                self.beginTextInputFocus()
+            } else {
+                self.endTextInputFocus()
+            }
+        }
 
-        backdropView.embedSwiftUIView(content())
         syncOpenBarVisibility()
         installMonitors()
     }
 
     deinit {
+        springDisplayLink?.invalidate()
         if let globalMouseMonitor {
             NSEvent.removeMonitor(globalMouseMonitor)
         }
@@ -59,6 +148,28 @@ public final class EdgePanelController {
         }
     }
 
+    public func beginTextInputFocus() {
+        sidebarPanel.isTextInputFocusAllowed = true
+        if panel.isVisible && !panel.isKeyWindow {
+            panel.makeKey()
+        }
+    }
+
+    public func endTextInputFocus() {
+        sidebarPanel.isTextInputFocusAllowed = false
+        if panel.firstResponder != nil {
+            panel.makeFirstResponder(nil)
+        }
+        // Never invoke `resignKey()` directly (AppKit reserves it as a system notification).
+        // Instead, hand key focus back to the frontmost app while keeping the floating panel visible.
+        if panel.isKeyWindow,
+           let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        {
+            frontmost.activate()
+        }
+    }
+
     public func toggleSidebar() {
         if store.isSidebarVisible {
             hideSidebar()
@@ -67,9 +178,10 @@ public final class EdgePanelController {
         }
     }
 
-    public func showSidebar() {
+    public func showSidebar(reduceMotionOverride: Bool? = nil) {
         guard let screen = Self.activeScreen() else { return }
         hideGeneration &+= 1
+        pendingHideGeneration = nil
         store.reloadFromDisk()
 
         let settings = store.snapshot.settings
@@ -86,31 +198,48 @@ public final class EdgePanelController {
             open: false
         )
 
-        if !panel.isVisible {
-            panel.setFrame(closedRect, display: false)
-        }
+        let wasVisible = panel.isVisible
+        let reduceMotion = reduceMotionOverride
+            ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        lastTransitionStyle = KenarMotion.panelTransitionStyle(reduceMotion: reduceMotion)
 
+        endTextInputFocus()
         store.isSidebarVisible = true
         syncOpenBarVisibility()
-        panel.makeKeyAndOrderFront(nil)
 
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = KenarMotion.panelSlideDuration(reduceMotion: reduceMotion)
-            ctx.timingFunction = KenarMotion.criticallyDampedTiming
-            panel.animator().setFrame(openRect, display: true)
+        if reduceMotion {
+            stopSpringAnimation()
+            panel.setFrame(openRect, display: false)
+            if !wasVisible {
+                panel.alphaValue = 0.0
+            }
+            panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = KenarMotion.reduceMotionCrossfadeDuration
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().alphaValue = 1.0
+            }
+        } else {
+            panel.alphaValue = 1.0
+            if !wasVisible {
+                panel.setFrame(closedRect, display: false)
+            }
+            panel.orderFrontRegardless()
+            startOrRetargetSpring(to: openRect, hideGenerationOnSettle: nil)
         }
     }
 
-    public func hideSidebar() {
+    public func hideSidebar(reduceMotionOverride: Bool? = nil) {
         guard store.isSidebarVisible else { return }
         let currentGen = hideGeneration &+ 1
         hideGeneration = currentGen
+        endTextInputFocus()
         store.isSidebarVisible = false
         store.isSettingsPresented = false
 
         let screen = panel.screen ?? Self.activeScreen()
         guard let screen else {
+            stopSpringAnimation()
             panel.orderOut(nil)
             syncOpenBarVisibility()
             return
@@ -124,19 +253,28 @@ public final class EdgePanelController {
             open: false
         )
 
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = KenarMotion.panelSlideDuration(reduceMotion: reduceMotion)
-            ctx.timingFunction = KenarMotion.criticallyDampedTiming
-            panel.animator().setFrame(closedRect, display: true)
-        } completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.hideGeneration == currentGen, !self.store.isSidebarVisible else {
-                    return
+        let reduceMotion = reduceMotionOverride
+            ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        lastTransitionStyle = KenarMotion.panelTransitionStyle(reduceMotion: reduceMotion)
+
+        if reduceMotion {
+            stopSpringAnimation()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = KenarMotion.reduceMotionCrossfadeDuration
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().alphaValue = 0.0
+            } completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.hideGeneration == currentGen, !self.store.isSidebarVisible else {
+                        return
+                    }
+                    self.panel.orderOut(nil)
+                    self.panel.alphaValue = 1.0
+                    self.syncOpenBarVisibility()
                 }
-                self.panel.orderOut(nil)
-                self.syncOpenBarVisibility()
             }
+        } else {
+            startOrRetargetSpring(to: closedRect, hideGenerationOnSettle: currentGen)
         }
     }
 
@@ -151,10 +289,11 @@ public final class EdgePanelController {
                 open: true
             )
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = KenarMotion.panelSlideDuration(reduceMotion: reduceMotion)
-                ctx.timingFunction = KenarMotion.criticallyDampedTiming
-                panel.animator().setFrame(target, display: true)
+            if reduceMotion {
+                stopSpringAnimation()
+                panel.setFrame(target, display: true)
+            } else {
+                startOrRetargetSpring(to: target, hideGenerationOnSettle: nil)
             }
         }
     }
@@ -165,23 +304,105 @@ public final class EdgePanelController {
         width: CGFloat,
         open: Bool
     ) -> NSRect {
-        let vis = screen.visibleFrame
-        let verticalInset: CGFloat = 10
-        let edgeMargin: CGFloat = 8
-        let height = max(420, vis.height - (verticalInset * 2))
-        let y = vis.minY + verticalInset
+        computeFrame(
+            for: screen.visibleFrame,
+            screenFrame: screen.frame,
+            side: side,
+            width: width,
+            open: open
+        )
+    }
+
+    public static func computeFrame(
+        for visibleFrame: NSRect,
+        screenFrame: NSRect,
+        side: EdgeSide,
+        width: CGFloat,
+        open: Bool
+    ) -> NSRect {
+        let inset = KenarChromeMetrics.outerInset
+        let height = max(0, visibleFrame.height - (inset * 2))
+        let y = visibleFrame.minY + inset
 
         let x: CGFloat = switch (side, open) {
         case (.right, true):
-            vis.maxX - width - edgeMargin
+            visibleFrame.maxX - width - inset
         case (.right, false):
-            screen.frame.maxX + 6
+            screenFrame.maxX + inset
         case (.left, true):
-            vis.minX + edgeMargin
+            visibleFrame.minX + inset
         case (.left, false):
-            screen.frame.minX - width - 6
+            screenFrame.minX - width - inset
         }
         return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    private func startOrRetargetSpring(to targetRect: NSRect, hideGenerationOnSettle: UInt64?) {
+        springTargetFrame = targetRect
+        pendingHideGeneration = hideGenerationOnSettle
+
+        if var existing = activeSpring {
+            existing.retarget(to: Double(targetRect.origin.x))
+            activeSpring = existing
+        } else {
+            let startX = Double(panel.frame.origin.x)
+            activeSpring = EdgePanelSpringState(
+                position: startX,
+                target: Double(targetRect.origin.x)
+            )
+        }
+
+        if springDisplayLink == nil {
+            let link = panel.displayLink(target: self, selector: #selector(handleSpringFrame(_:)))
+            lastDisplayLinkTimestamp = nil
+            link.add(to: .main, forMode: .common)
+            springDisplayLink = link
+        }
+    }
+
+    @objc private func handleSpringFrame(_ link: CADisplayLink) {
+        guard var spring = activeSpring else {
+            stopSpringAnimation()
+            return
+        }
+
+        let now = link.timestamp
+        let dt: TimeInterval
+        if let previous = lastDisplayLinkTimestamp {
+            dt = max(1.0 / 240.0, min(now - previous, 1.0 / 20.0))
+        } else {
+            dt = max(1.0 / 240.0, min(link.targetTimestamp - now, 1.0 / 30.0))
+        }
+        lastDisplayLinkTimestamp = now
+
+        let nextX = spring.step(deltaTime: dt)
+        activeSpring = spring
+
+        var frame = springTargetFrame
+        frame.origin.x = CGFloat(nextX)
+        panel.setFrame(frame, display: true)
+
+        if spring.isSettled {
+            let settleHideGen = pendingHideGeneration
+            stopSpringAnimation()
+            panel.setFrame(springTargetFrame, display: true)
+
+            if let settleHideGen,
+               hideGeneration == settleHideGen,
+               !store.isSidebarVisible
+            {
+                panel.orderOut(nil)
+                syncOpenBarVisibility()
+            }
+        }
+    }
+
+    private func stopSpringAnimation() {
+        springDisplayLink?.invalidate()
+        springDisplayLink = nil
+        lastDisplayLinkTimestamp = nil
+        activeSpring = nil
+        pendingHideGeneration = nil
     }
 
     private func syncOpenBarVisibility() {
@@ -217,13 +438,15 @@ public final class EdgePanelController {
             if flags == .command {
                 switch event.charactersIgnoringModifiers?.lowercased() {
                 case "n":
-                    self.store.createBlock()
+                    if let createdId = self.store.createBlock() {
+                        self.store.requestEditorFocus(for: createdId)
+                    }
                     return nil
                 case "e":
                     self.store.toggleFocusedBlockEditMode()
                     return nil
                 case "f":
-                    self.store.isSearchFocusedRequested = true
+                    self.store.presentSearch()
                     return nil
                 case ",":
                     self.store.isSettingsPresented.toggle()
@@ -238,8 +461,13 @@ public final class EdgePanelController {
                     self.store.isSettingsPresented = false
                     return nil
                 }
-                if !self.store.snapshot.searchQuery.isEmpty {
-                    self.store.setSearchQuery("")
+                if self.store.isSearchVisible {
+                    self.store.dismissSearch()
+                    self.endTextInputFocus()
+                    return nil
+                }
+                if self.panel.isKeyWindow {
+                    self.endTextInputFocus()
                     return nil
                 }
                 if !self.store.snapshot.settings.keepSidebarOpen {

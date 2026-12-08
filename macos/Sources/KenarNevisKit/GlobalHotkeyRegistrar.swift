@@ -10,7 +10,10 @@ public final class GlobalHotkeyRegistrar {
         public let displayLabel: String
     }
 
+    public static let defaultSpec = "opt+cmd+n"
+
     public static let presetSpecs: [(spec: String, label: String)] = [
+        ("opt+cmd+n", "⌥⌘N"),
         ("ctrl+opt+cmd+space", "⌃⌥⌘Space"),
         ("ctrl+opt+cmd+n", "⌃⌥⌘N"),
         ("opt+space", "⌥Space"),
@@ -99,11 +102,11 @@ public final class GlobalHotkeyRegistrar {
             symbols += "⌘"
         }
         if mods == 0 {
-            mods = UInt32(controlKey | optionKey | cmdKey)
-            symbols = "⌃⌥⌘"
+            mods = UInt32(optionKey | cmdKey)
+            symbols = "⌥⌘"
         }
 
-        let keyToken = parts.last ?? "space"
+        let keyToken = parts.last ?? "n"
         let (code, keyLabel): (UInt32, String) = switch keyToken {
         case "n": (UInt32(kVK_ANSI_N), "N")
         case "k": (UInt32(kVK_ANSI_K), "K")

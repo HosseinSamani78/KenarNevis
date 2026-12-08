@@ -28,10 +28,20 @@ public struct NoteBlockCardView: View {
                 blockOverride: block.fontOverride,
                 effectiveDirection: block.effectiveDirection,
                 isBlockFocused: isFocused,
+                shouldAcquireFirstResponder: store.editorFocusRequestBlockId == block.id,
                 onFocusAcquired: {
                     if store.focusedBlockId != block.id {
                         store.focusedBlockId = block.id
                     }
+                    store.setTextInputFocus(true)
+                },
+                onFocusEnded: {
+                    if store.focusedBlockId == block.id {
+                        store.setTextInputFocus(false)
+                    }
+                },
+                onEditorFocusConsumed: {
+                    store.consumeEditorFocusRequest(for: block.id)
                 },
                 onMarkdownChanged: { updated in
                     if updated != block.markdown {
@@ -47,20 +57,12 @@ public struct NoteBlockCardView: View {
         .padding(.horizontal, 10)
         .padding(.top, 7)
         .padding(.bottom, 8)
-        .background {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(KenarPalette.cardFill(for: block.tint, isFocused: isFocused))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    isDropTarget
-                        ? Color.accentColor
-                        : KenarPalette.cardStroke(for: block.tint, isFocused: isFocused),
-                    lineWidth: isDropTarget ? 2 : 1
-                )
-        }
-        .clipShape(.rect(cornerRadius: 14))
+        .kenarContentCardSurface(
+            cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
+            tint: block.tint,
+            isFocused: isFocused,
+            isDropTarget: isDropTarget
+        )
         .onHover { hovering in
             isHovering = hovering
         }
@@ -76,11 +78,15 @@ public struct NoteBlockCardView: View {
         HStack(spacing: 6) {
             // Drag grip + pin badge
             Image(systemName: "line.3.horizontal")
-                .font(.system(size: 9, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.tertiary)
-                .frame(width: 14, height: 18)
+                .frame(
+                    minWidth: KenarChromeMetrics.minimumHitTarget,
+                    minHeight: KenarChromeMetrics.minimumHitTarget
+                )
                 .contentShape(.rect)
                 .onDrag(onBeginDrag)
+                .accessibilityLabel(strings.reorderLabel)
                 .opacity(showControls ? 0.9 : 0.0)
 
             if block.pinned {
@@ -92,8 +98,14 @@ public struct NoteBlockCardView: View {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(KenarPalette.accentDot(for: block.tint))
+                        .frame(
+                            minWidth: KenarChromeMetrics.minimumHitTarget,
+                            minHeight: KenarChromeMetrics.minimumHitTarget
+                        )
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(strings.unpinLabel)
                 .help(strings.unpinLabel)
             }
 
@@ -125,6 +137,8 @@ public struct NoteBlockCardView: View {
                 }
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
+                .frame(minWidth: KenarChromeMetrics.minimumHitTarget, minHeight: KenarChromeMetrics.minimumHitTarget)
+                .contentShape(.capsule)
                 .background {
                     Capsule()
                         .fill(
@@ -136,6 +150,9 @@ public struct NoteBlockCardView: View {
             }
             .buttonStyle(.plain)
             .opacity(showControls || block.editMode == .markdownFormat ? 1.0 : 0.45)
+            .accessibilityLabel(
+                block.editMode == .rendered ? strings.markdownModeLabel : strings.renderedModeLabel
+            )
             .help(
                 "\(block.editMode == .rendered ? strings.markdownModeLabel : strings.renderedModeLabel) (⌘E)"
             )
@@ -151,12 +168,15 @@ public struct NoteBlockCardView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
+                    .frame(minWidth: KenarChromeMetrics.minimumHitTarget, minHeight: KenarChromeMetrics.minimumHitTarget)
+                    .contentShape(.capsule)
                     .background {
                         Capsule().fill(Color.primary.opacity(0.06))
                     }
             }
             .buttonStyle(.plain)
             .opacity(showControls ? 1.0 : 0.0)
+            .accessibilityLabel(strings.resizeLabel)
             .help(strings.resizeLabel)
 
             // Block actions menu
@@ -244,15 +264,19 @@ public struct NoteBlockCardView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 18)
+                    .frame(
+                        width: KenarChromeMetrics.minimumHitTarget,
+                        height: KenarChromeMetrics.minimumHitTarget
+                    )
                     .contentShape(.rect)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel(strings.moreActionsLabel)
             .opacity(showControls ? 1.0 : 0.0)
         }
-        .frame(height: 18)
+        .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
     }
 
     private func sizeBadge(for size: BlockSize) -> String {

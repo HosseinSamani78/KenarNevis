@@ -41,6 +41,14 @@ public struct SettingsPopoverView: View {
                         )
                     )
 
+                    Toggle(
+                        strings.keepOpenLabel,
+                        isOn: Binding(
+                            get: { settings.keepSidebarOpen },
+                            set: { flag in store.updateSettings { $0.keepSidebarOpen = flag } }
+                        )
+                    )
+
                     Picker(
                         strings.settingsHotkeyLabel,
                         selection: Binding(
@@ -63,7 +71,7 @@ public struct SettingsPopoverView: View {
                         strings.settingsLanguageLabel,
                         selection: Binding(
                             get: { settings.uiLocale },
-                            set: { loc in store.updateSettings { $0.uiLocale = loc } }
+                            set: { loc in store.setInterfaceLocale(loc) }
                         )
                     ) {
                         Text("فارسی (RTL)").tag(UiLocale.fa)

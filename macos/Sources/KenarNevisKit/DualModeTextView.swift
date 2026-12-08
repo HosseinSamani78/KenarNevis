@@ -111,9 +111,8 @@ public final class DualModeNSTextView: NSTextView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        onFocusAcquired?()
-
-        // In Rendered mode, clicking on a checklist prefix (`- [ ]` / `- [x]`) toggles it directly.
+        // In Rendered mode, clicking on a checklist prefix (`- [ ]` / `- [x]`) toggles it directly
+        // without entering edit mode or stealing focus.
         if editMode == .rendered,
            let layoutManager,
            let textContainer
@@ -134,6 +133,7 @@ public final class DualModeNSTextView: NSTextView {
                 return
             }
         }
+        onFocusAcquired?()
         super.mouseDown(with: event)
     }
 
@@ -502,7 +502,10 @@ public struct DualModeTextView: NSViewRepresentable {
     public let blockOverride: BlockFontOverride?
     public let effectiveDirection: WritingDirection
     public let isBlockFocused: Bool
+    public let shouldAcquireFirstResponder: Bool
     public let onFocusAcquired: () -> Void
+    public let onFocusEnded: () -> Void
+    public let onEditorFocusConsumed: () -> Void
     public let onMarkdownChanged: (String) -> Void
     public let onToggleChecklistLine: (UInt32) -> Void
 
@@ -513,7 +516,10 @@ public struct DualModeTextView: NSViewRepresentable {
         blockOverride: BlockFontOverride?,
         effectiveDirection: WritingDirection,
         isBlockFocused: Bool,
+        shouldAcquireFirstResponder: Bool = false,
         onFocusAcquired: @escaping () -> Void,
+        onFocusEnded: @escaping () -> Void = {},
+        onEditorFocusConsumed: @escaping () -> Void = {},
         onMarkdownChanged: @escaping (String) -> Void,
         onToggleChecklistLine: @escaping (UInt32) -> Void
     ) {
@@ -523,7 +529,10 @@ public struct DualModeTextView: NSViewRepresentable {
         self.blockOverride = blockOverride
         self.effectiveDirection = effectiveDirection
         self.isBlockFocused = isBlockFocused
+        self.shouldAcquireFirstResponder = shouldAcquireFirstResponder
         self.onFocusAcquired = onFocusAcquired
+        self.onFocusEnded = onFocusEnded
+        self.onEditorFocusConsumed = onEditorFocusConsumed
         self.onMarkdownChanged = onMarkdownChanged
         self.onToggleChecklistLine = onToggleChecklistLine
     }
@@ -605,6 +614,16 @@ public struct DualModeTextView: NSViewRepresentable {
             )
             context.coordinator.lastAppliedSignature = styleSignature
         }
+
+        if shouldAcquireFirstResponder, let window = textView.window {
+            if window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+            }
+            let consume = onEditorFocusConsumed
+            DispatchQueue.main.async {
+                consume()
+            }
+        }
     }
 
     private var styleSignature: String {
@@ -624,6 +643,10 @@ public struct DualModeTextView: NSViewRepresentable {
 
         public func textDidBeginEditing(_ notification: Notification) {
             parent.onFocusAcquired()
+        }
+
+        public func textDidEndEditing(_ notification: Notification) {
+            parent.onFocusEnded()
         }
 
         public func textDidChange(_ notification: Notification) {

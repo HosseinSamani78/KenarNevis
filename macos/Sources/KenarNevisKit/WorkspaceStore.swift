@@ -11,11 +11,15 @@ public final class WorkspaceStore: ObservableObject {
     @Published public private(set) var snapshot: WorkspaceSnapshot
     @Published public var isSidebarVisible: Bool = false
     @Published public var focusedBlockId: String?
+    @Published public var editorFocusRequestBlockId: String?
     @Published public var isSettingsPresented: Bool = false
+    @Published public var isSearchVisible: Bool = false
     @Published public var isSearchFocusedRequested: Bool = false
+    @Published public var isTextInputActive: Bool = false
     @Published public var lastErrorMessage: String?
 
     public var onChromeSettingsChanged: ((AppSettings) -> Void)?
+    public var onTextInputFocusChanged: ((Bool) -> Void)?
 
     public init(
         configDir: String? = nil,
@@ -62,6 +66,52 @@ public final class WorkspaceStore: ObservableObject {
 
     public func setSearchQuery(_ query: String) {
         snapshot = engine.setSearchQuery(query: query)
+    }
+
+    public func presentSearch() {
+        isSearchVisible = true
+        isSearchFocusedRequested = true
+        setTextInputFocus(true)
+    }
+
+    public func dismissSearch() {
+        isSearchVisible = false
+        isSearchFocusedRequested = false
+        if !snapshot.searchQuery.isEmpty {
+            setSearchQuery("")
+        }
+        setTextInputFocus(false)
+    }
+
+    public func toggleSearch() {
+        if isSearchVisible {
+            dismissSearch()
+        } else {
+            presentSearch()
+        }
+    }
+
+    public func requestEditorFocus(for blockId: String) {
+        focusedBlockId = blockId
+        editorFocusRequestBlockId = blockId
+        setTextInputFocus(true)
+    }
+
+    public func consumeEditorFocusRequest(for blockId: String) {
+        if editorFocusRequestBlockId == blockId {
+            editorFocusRequestBlockId = nil
+        }
+    }
+
+    public func setTextInputFocus(_ active: Bool) {
+        isTextInputActive = active
+        onTextInputFocusChanged?(active)
+    }
+
+    public func handleTextInputFocusEnded() {
+        if isTextInputActive {
+            isTextInputActive = false
+        }
     }
 
     public func selectFolder(_ folderId: String) {
@@ -197,6 +247,20 @@ public final class WorkspaceStore: ObservableObject {
     public func toggleKeepSidebarOpen() {
         updateSettings { settings in
             settings.keepSidebarOpen.toggle()
+        }
+    }
+
+    public func setInterfaceLocale(_ locale: UiLocale) {
+        updateSettings { settings in
+            settings.uiLocale = locale
+            switch locale {
+            case .fa:
+                settings.calendarKind = .jalali
+                settings.numeralKind = .persian
+            case .en:
+                settings.calendarKind = .gregorian
+                settings.numeralKind = .latin
+            }
         }
     }
 
