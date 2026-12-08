@@ -221,21 +221,70 @@ public struct EdgeSidebarRootView: View {
 
     @ViewBuilder
     private func folderViewBody(snapshot: WorkspaceSnapshot, strings: LocalizedStrings) -> some View {
-        VStack(spacing: 8) {
-            if store.isSearchVisible {
-                searchBar(snapshot: snapshot, strings: strings)
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 8) {
+                if store.isSearchVisible {
+                    searchBar(snapshot: snapshot, strings: strings)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .move(edge: .top))
+                        )
+                }
+
+                FolderView(store: store)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.isSearchVisible)
+
+            if let toast = store.activeToast {
+                workspaceToastBanner(toast: toast, strings: strings)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
                     .transition(
                         reduceMotion
                             ? .opacity
-                            : .opacity.combined(with: .move(edge: .top))
+                            : .opacity.combined(with: .move(edge: .bottom))
                     )
             }
-
-            FolderView(store: store)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.isSearchVisible)
+        .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.activeToast?.id)
+    }
+
+    @ViewBuilder
+    private func workspaceToastBanner(
+        toast: WorkspaceToast,
+        strings: LocalizedStrings
+    ) -> some View {
+        HStack(spacing: 10) {
+            Text(toast.message)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if toast.canUndo {
+                Button {
+                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                        store.undoLastWorkspaceAction()
+                    }
+                } label: {
+                    Text(strings.undoLabel)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(strings.undoLabel)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, toast.canUndo ? 8 : 14)
+        .frame(minHeight: 36)
+        .kenarChromeSurface(in: Capsule())
     }
 
     @ViewBuilder

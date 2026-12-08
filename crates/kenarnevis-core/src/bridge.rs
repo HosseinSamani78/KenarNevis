@@ -222,6 +222,13 @@ impl KenarNevisEngine {
             .reorder_block(&block_id, target_visual_index)
     }
 
+    pub fn duplicate_block(&self, block_id: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .duplicate_block(&block_id)
+    }
+
     pub fn move_block_to_folder(
         &self,
         block_id: String,
@@ -238,6 +245,24 @@ impl KenarNevisEngine {
             .write()
             .expect("KenarNevisEngine lock poisoned")
             .delete_block(&block_id)
+    }
+
+    pub fn delete_block_with_trash_path(
+        &self,
+        block_id: String,
+        trashed_path: Option<String>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .delete_block_with_trash_path(&block_id, trashed_path)
+    }
+
+    pub fn undo_last_action(&self) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .undo_last_action()
     }
 
     pub fn update_settings(&self, settings: AppSettings) -> Result<WorkspaceSnapshot, CoreError> {

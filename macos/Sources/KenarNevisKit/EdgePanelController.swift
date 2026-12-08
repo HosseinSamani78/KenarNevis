@@ -751,6 +751,11 @@ public final class EdgePanelController: NSObject {
                     store.toggleFocusedBlockEditMode()
                     return true
                 }
+            case "z":
+                if !store.isTextInputActive && store.canUndo {
+                    store.undoLastWorkspaceAction()
+                    return true
+                }
             case "f":
                 store.presentSearch()
                 return true
@@ -764,6 +769,17 @@ public final class EdgePanelController: NSObject {
                 return true
             default:
                 break
+            }
+        }
+
+        if modifiers == [.command, .shift],
+           charactersIgnoringModifiers?.lowercased() == "m",
+           !store.isOnFolderList,
+           !store.isTextInputActive
+        {
+            if let targetId = store.focusedBlockId ?? store.snapshot.blocks.first?.id {
+                store.movePopoverBlockId = targetId
+                return true
             }
         }
 

@@ -16,7 +16,10 @@ public struct NoteBlockCardView: View {
     @State private var isHovering = false
     @State private var isEditorFocused = false
     @State private var isFontPopoverPresented = false
+    @State private var isMovePopoverPresented = false
+    @State private var shareAnchorView: NSView?
     @State private var intrinsicContentHeight: CGFloat = 0
+    @FocusState private var isFooterControlFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
@@ -36,6 +39,11 @@ public struct NoteBlockCardView: View {
 
     public var body: some View {
         let isFocused = store.focusedBlockId == block.id && store.isTextInputActive && isEditorFocused
+        let isFooterVisible = isHovering
+            || isFocused
+            || isFontPopoverPresented
+            || isMovePopoverPresented
+            || isFooterControlFocused
         let strings = store.snapshot.strings
         let globalFont = store.snapshot.settings.fontPairing
         let layout = NoteCardLayoutMetrics.resolve(
@@ -86,7 +94,7 @@ public struct NoteBlockCardView: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .mask {
-            bottomFadeMask(isOverflowing: layout.isOverflowing)
+            bottomFadeMask(isOverflowing: layout.isOverflowing, isFooterVisible: isFooterVisible)
         }
         .padding(NoteCardLayoutMetrics.innerPadding)
         .frame(maxWidth: .infinity)
@@ -95,6 +103,9 @@ public struct NoteBlockCardView: View {
             pinButton(strings: strings)
                 .padding(.top, 6)
                 .padding(.trailing, 6)
+        }
+        .overlay(alignment: .bottom) {
+            cardFooter(strings: strings, isVisible: isFooterVisible)
         }
         .kenarContentCardSurface(
             cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
@@ -112,20 +123,34 @@ public struct NoteBlockCardView: View {
         .popover(isPresented: $isFontPopoverPresented, arrowEdge: .bottom) {
             BlockTypographyPopoverView(store: store, block: block)
         }
+        .popover(isPresented: $isMovePopoverPresented, arrowEdge: .bottom) {
+            MoveToFolderPopoverView(
+                store: store,
+                block: block,
+                isPresented: $isMovePopoverPresented
+            )
+        }
+        .onChange(of: store.movePopoverBlockId) { _, targetId in
+            if targetId == block.id {
+                isMovePopoverPresented = true
+                store.movePopoverBlockId = nil
+            }
+        }
     }
 
     @ViewBuilder
-    private func bottomFadeMask(isOverflowing: Bool) -> some View {
+    private func bottomFadeMask(isOverflowing: Bool, isFooterVisible: Bool) -> some View {
         if isOverflowing {
             GeometryReader { geo in
-                let fadeFraction = min(
-                    1.0,
-                    NoteCardLayoutMetrics.bottomFadeHeight / max(1.0, geo.size.height)
+                let stops = NoteCardFooterMetrics.bottomFadeLocations(
+                    contentHeight: geo.size.height,
+                    isFooterVisible: isFooterVisible
                 )
                 LinearGradient(
                     stops: [
                         .init(color: .black, location: 0.0),
-                        .init(color: .black, location: max(0.0, 1.0 - fadeFraction)),
+                        .init(color: .black, location: stops.opaqueEnd),
+                        .init(color: .clear, location: stops.clearStart),
                         .init(color: .clear, location: 1.0),
                     ],
                     startPoint: .top,
@@ -134,6 +159,192 @@ public struct NoteBlockCardView: View {
             }
         } else {
             Color.black
+        }
+    }
+
+    @ViewBuilder
+    private func cardFooter(strings: LocalizedStrings, isVisible: Bool) -> some View {
+        let hitTarget = NoteCardFooterMetrics.buttonHitTarget
+        let glyphSize = NoteCardFooterMetrics.iconGlyphSize
+
+        HStack(spacing: 2) {
+            // Leading group: Aa (FontPairing), Share (D4), More (ellipsis.circle)
+            HStack(spacing: 0) {
+                Button {
+                    isFontPopoverPresented.toggle()
+                } label: {
+                    Text("Aa")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: hitTarget, height: hitTarget)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .focused($isFooterControlFocused)
+                .accessibilityLabel(strings.fontOverrideLabel)
+                .help(strings.fontOverrideLabel)
+
+                Button {
+                    presentSharePicker()
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: glyphSize, weight: .regular))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: hitTarget, height: hitTarget)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .focused($isFooterControlFocused)
+                .background(
+                    SharePickerAnchorView { view in
+                        shareAnchorView = view
+                    }
+                )
+                .accessibilityLabel(strings.shareLabel)
+                .help(strings.shareLabel)
+
+                Menu {
+                    moreFooterMenu(strings: strings)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: glyphSize, weight: .regular))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: hitTarget, height: hitTarget)
+                        .contentShape(.rect)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .focused($isFooterControlFocused)
+                .accessibilityLabel(strings.moreActionsLabel)
+                .help(strings.moreActionsLabel)
+            }
+
+            Spacer(minLength: 4)
+
+            // Center: calendar icon + Rust-formatted last-modified date & time
+            HStack(spacing: 4) {
+                Image(systemName: "calendar")
+                    .font(.system(size: 11.5, weight: .regular))
+                Text(block.formattedDate)
+                    .font(.system(size: NoteCardFooterMetrics.timestampFontSize))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.tertiary)
+            .accessibilityElement(children: .combine)
+
+            Spacer(minLength: 4)
+
+            // Trailing group: Move to Folder (D9), Trash delete
+            HStack(spacing: 0) {
+                Button {
+                    isMovePopoverPresented.toggle()
+                } label: {
+                    Image(systemName: "tray.and.arrow.up")
+                        .font(.system(size: glyphSize, weight: .regular))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: hitTarget, height: hitTarget)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .focused($isFooterControlFocused)
+                .accessibilityLabel(strings.moveToFolderLabel)
+                .help("\(strings.moveToFolderLabel) (⌘⇧M)")
+
+                Button {
+                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                        store.deleteBlock(block.id)
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: glyphSize, weight: .regular))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: hitTarget, height: hitTarget)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .focused($isFooterControlFocused)
+                .accessibilityLabel(strings.deleteLabel)
+                .help(strings.deleteLabel)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: NoteCardFooterMetrics.footerHeight)
+        .frame(maxWidth: .infinity)
+        .opacity(isVisible ? 1.0 : 0.0)
+        .allowsHitTesting(isVisible)
+        .animation(
+            .easeInOut(duration: NoteCardFooterMetrics.revealDuration(reduceMotion: reduceMotion)),
+            value: isVisible
+        )
+    }
+
+    private func presentSharePicker() {
+        let payload = NoteBlockSharePayload.text(for: block.markdown, editMode: block.editMode)
+        let picker = NSSharingServicePicker(items: [payload])
+        if let anchor = shareAnchorView {
+            picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        }
+    }
+
+    @ViewBuilder
+    private func moreFooterMenu(strings: LocalizedStrings) -> some View {
+        Menu(strings.tintLabel) {
+            ForEach(KenarPalette.allTints, id: \.tint) { item in
+                Button {
+                    store.setBlockTint(block.id, tint: item.tint)
+                } label: {
+                    if block.tint == item.tint {
+                        Label(item.label, systemImage: "checkmark")
+                    } else {
+                        Text(item.label)
+                    }
+                }
+            }
+        }
+
+        Button {
+            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                store.toggleBlockPin(block.id)
+            }
+        } label: {
+            Label(
+                block.pinned ? strings.unpinLabel : strings.pinLabel,
+                systemImage: block.pinned ? "pin.slash" : "pin"
+            )
+        }
+
+        Button {
+            store.focusedBlockId = block.id
+            withAnimation(KenarMotion.briskControl(reduceMotion: reduceMotion)) {
+                store.toggleBlockEditMode(block.id)
+            }
+        } label: {
+            Label(
+                "\(block.editMode == .rendered ? strings.markdownModeLabel : strings.renderedModeLabel) (⌘E)",
+                systemImage: block.editMode == .rendered
+                    ? "chevron.left.forwardslash.chevron.right"
+                    : "doc.richtext"
+            )
+        }
+
+        Button {
+            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                _ = store.duplicateBlock(block.id)
+            }
+        } label: {
+            Label(strings.duplicateLabel, systemImage: "plus.square.on.square")
+        }
+
+        Divider()
+
+        Button {
+            let url = URL(fileURLWithPath: block.filePath)
+            store.revealInFinderHandler(url)
+        } label: {
+            Label(strings.revealInFinderLabel, systemImage: "folder")
         }
     }
 
@@ -242,8 +453,16 @@ public struct NoteBlockCardView: View {
         }
 
         Button {
+            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                _ = store.duplicateBlock(block.id)
+            }
+        } label: {
+            Label(strings.duplicateLabel, systemImage: "plus.square.on.square")
+        }
+
+        Button {
             let url = URL(fileURLWithPath: block.filePath)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            store.revealInFinderHandler(url)
         } label: {
             Label(strings.revealInFinderLabel, systemImage: "folder")
         }
@@ -339,5 +558,152 @@ private struct BlockTypographyPopoverView: View {
         .padding(12)
         .frame(width: 296)
         .environment(\.layoutDirection, store.uiLayoutDirection)
+    }
+}
+
+/// Captures the backing `NSView` so `NSSharingServicePicker` anchors cleanly to the Share footer button.
+private struct SharePickerAnchorView: NSViewRepresentable {
+    let onResolve: (NSView) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            onResolve(view)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            onResolve(nsView)
+        }
+    }
+}
+
+/// Popover listing all other Folders (blue folder icon, name, note count) plus a `"New Folder…"`
+/// row at the bottom (`docs/specs/edge-sidebar-shell.md` §5.6.2, D9).
+private struct MoveToFolderPopoverView: View {
+    @ObservedObject var store: WorkspaceStore
+    let block: NoteBlock
+    @Binding var isPresented: Bool
+
+    @State private var isCreatingFolder = false
+    @State private var newFolderName = ""
+    @FocusState private var isNewFolderFieldFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let strings = store.snapshot.strings
+        let destinations = store.snapshot.folders.filter { $0.id != block.folderId }
+        let numeralKind = store.snapshot.settings.numeralKind
+
+        VStack(alignment: .leading, spacing: 4) {
+            if !destinations.isEmpty {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(destinations, id: \.id) { folder in
+                            Button {
+                                isPresented = false
+                                withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                                    store.moveBlock(block.id, toFolderId: folder.id)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 14, weight: .regular))
+                                        .foregroundStyle(Color.accentColor)
+
+                                    Text(folder.name)
+                                        .font(.system(size: 13))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+
+                                    Spacer(minLength: 8)
+
+                                    Text(formatNumerals(text: "\(folder.blockCount)", kind: numeralKind))
+                                        .font(.system(size: 11))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+
+                Divider()
+                    .padding(.vertical, 2)
+            }
+
+            if isCreatingFolder {
+                HStack(spacing: 6) {
+                    TextField(strings.newFolderLabel, text: $newFolderName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                        .focused($isNewFolderFieldFocused)
+                        .onSubmit {
+                            commitCreateAndMove()
+                        }
+
+                    Button {
+                        commitCreateAndMove()
+                    } label: {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(
+                                width: KenarChromeMetrics.minimumHitTarget,
+                                height: KenarChromeMetrics.minimumHitTarget
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel(strings.newFolderLabel)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .onAppear {
+                    store.setTextInputFocus(true)
+                    isNewFolderFieldFocused = true
+                }
+                .onDisappear {
+                    store.setTextInputFocus(false)
+                }
+            } else {
+                Button {
+                    isCreatingFolder = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 14, weight: .regular))
+                            .foregroundStyle(Color.accentColor)
+                        Text(strings.newFolderEllipsisLabel)
+                            .font(.system(size: 13))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(strings.newFolderEllipsisLabel)
+            }
+        }
+        .padding(8)
+        .frame(width: 228)
+        .environment(\.layoutDirection, store.uiLayoutDirection)
+    }
+
+    private func commitCreateAndMove() {
+        let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isPresented = false
+        withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+            _ = store.createFolderAndMoveBlock(block.id, newFolderName: trimmed)
+        }
     }
 }

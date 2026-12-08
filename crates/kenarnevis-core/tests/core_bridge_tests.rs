@@ -776,3 +776,348 @@ fn test_eight_tint_palette_legacy_layout_migration_and_default_typography() {
         "legacy 'neutral' tint must migrate to None"
     );
 }
+
+#[test]
+fn test_move_block_collision_suffix_placement_and_undo() {
+    let dir = tempdir().expect("create temp root");
+    let config_dir = dir.path().join("cfg");
+    let vault_dir = dir.path().join("vault");
+
+    let source_dir = vault_dir.join("Source");
+    let dest_dir = vault_dir.join("Dest");
+    fs::create_dir_all(&source_dir).expect("mkdir Source");
+    fs::create_dir_all(&dest_dir).expect("mkdir Dest");
+    fs::write(source_dir.join("shared.md"), "# Source Shared\nBody").expect("write source shared");
+    fs::write(dest_dir.join("pinned.md"), "# Pinned Note").expect("write dest pinned");
+    fs::write(dest_dir.join("shared.md"), "# Dest Shared").expect("write dest shared");
+
+    let engine = KenarNevisEngine::open(
+        config_dir.to_string_lossy().into_owned(),
+        Some(vault_dir.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let snap = engine.snapshot();
+    let source_folder = snap
+        .folders
+        .iter()
+        .find(|f| f.name == "Source")
+        .expect("Source folder")
+        .id
+        .clone();
+    let dest_folder = snap
+        .folders
+        .iter()
+        .find(|f| f.name == "Dest")
+        .expect("Dest folder")
+        .id
+        .clone();
+
+    // Pin pinned.md in Dest.
+    let dest_snap = engine
+        .set_active_folder(dest_folder.clone())
+        .expect("activate Dest");
+    let pinned_id = dest_snap
+        .blocks
+        .iter()
+        .find(|b| b.title == "Pinned Note")
+        .expect("pinned note")
+        .id
+        .clone();
+    let existing_dest_id = dest_snap
+        .blocks
+        .iter()
+        .find(|b| b.title == "Dest Shared")
+        .expect("dest shared note")
+        .id
+        .clone();
+    engine
+        .toggle_block_pin(pinned_id.clone())
+        .expect("pin dest note");
+
+    // Style source shared.md with Pink tint and font override.
+    let source_snap = engine
+        .set_active_folder(source_folder.clone())
+        .expect("activate Source");
+    let moving_id = source_snap.blocks[0].id.clone();
+    engine
+        .set_block_tint(moving_id.clone(), AccentTint::Pink)
+        .expect("set Pink tint");
+    engine
+        .set_block_font_override(
+            moving_id.clone(),
+            Some(BlockFontOverride {
+                persian_family: Some("Vazirmatn".into()),
+                latin_family: None,
+                font_size: Some(16.0),
+                writing_direction: Some(WritingDirection::LeftToRight),
+            }),
+        )
+        .expect("set font override");
+
+    // Move source shared.md -> Dest.
+    let after_move = engine
+        .move_block_to_folder(moving_id.clone(), dest_folder.clone())
+        .expect("move block to Dest");
+    assert!(after_move.can_undo, "move must be undoable");
+    assert_eq!(
+        after_move
+            .folders
+            .iter()
+            .find(|f| f.id == source_folder)
+            .expect("Source")
+            .block_count,
+        0,
+        "Source folder count must decrement to 0"
+    );
+    assert_eq!(
+        after_move
+            .folders
+            .iter()
+            .find(|f| f.id == dest_folder)
+            .expect("Dest")
+            .block_count,
+        3,
+        "Dest folder count must increment to 3"
+    );
+    assert!(
+        !source_dir.join("shared.md").exists(),
+        "original file must be removed from Source directory"
+    );
+    assert!(
+        dest_dir.join("shared 2.md").exists(),
+        "filename collision in Dest must resolve with ' 2' suffix"
+    );
+
+    // Check Dest ordering: pinned first, moved note at top of unpinned section, then existing unpinned.
+    let dest_after = engine
+        .set_active_folder(dest_folder.clone())
+        .expect("activate Dest after move");
+    assert_eq!(
+        dest_after
+            .blocks
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            pinned_id.as_str(),
+            moving_id.as_str(),
+            existing_dest_id.as_str()
+        ],
+        "moved note must land at the top of Dest's unpinned section"
+    );
+    let moved_block = &dest_after.blocks[1];
+    assert_eq!(moved_block.tint, AccentTint::Pink, "tint must be preserved");
+    assert!(!moved_block.pinned, "pin state must be preserved");
+    assert_eq!(
+        moved_block
+            .font_override
+            .as_ref()
+            .and_then(|ov| ov.font_size),
+        Some(16.0),
+        "font override must be preserved"
+    );
+
+    // Undo restores the note to Source and updates both folder counts.
+    let after_undo = engine.undo_last_action().expect("undo move");
+    assert!(
+        source_dir.join("shared.md").exists(),
+        "undo must move file back to Source/shared.md"
+    );
+    assert!(
+        !dest_dir.join("shared 2.md").exists(),
+        "undo must remove Dest/shared 2.md"
+    );
+    assert_eq!(
+        after_undo
+            .folders
+            .iter()
+            .find(|f| f.id == source_folder)
+            .expect("Source")
+            .block_count,
+        1,
+        "Source folder count must return to 1 after undo"
+    );
+    assert_eq!(
+        after_undo
+            .folders
+            .iter()
+            .find(|f| f.id == dest_folder)
+            .expect("Dest")
+            .block_count,
+        2,
+        "Dest folder count must return to 2 after undo"
+    );
+}
+
+#[test]
+fn test_duplicate_block_preserves_content_tint_and_font_override() {
+    let dir = tempdir().expect("create temp root");
+    let engine = KenarNevisEngine::open(
+        dir.path().join("cfg").to_string_lossy().into_owned(),
+        Some(dir.path().join("vault").to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let snap1 = engine
+        .create_block(None, "# Original\nLine 2".into())
+        .expect("create block");
+    let orig_id = snap1.blocks[0].id.clone();
+    engine
+        .set_block_tint(orig_id.clone(), AccentTint::Purple)
+        .expect("tint");
+    engine
+        .set_block_edit_mode(orig_id.clone(), BlockEditMode::MarkdownFormat)
+        .expect("edit mode");
+    engine
+        .set_block_font_override(
+            orig_id.clone(),
+            Some(BlockFontOverride {
+                persian_family: None,
+                latin_family: Some("Menlo".into()),
+                font_size: Some(15.5),
+                writing_direction: None,
+            }),
+        )
+        .expect("font override");
+
+    let snap2 = engine
+        .duplicate_block(orig_id.clone())
+        .expect("duplicate block");
+    assert_eq!(snap2.blocks.len(), 2, "duplicate must add a second block");
+    let dup = snap2
+        .blocks
+        .iter()
+        .find(|b| b.id != orig_id)
+        .expect("duplicated block");
+    assert_eq!(
+        dup.markdown, "# Original\nLine 2",
+        "duplicated note must preserve markdown content"
+    );
+    assert_eq!(
+        dup.tint,
+        AccentTint::Purple,
+        "duplicated note must preserve accent tint"
+    );
+    assert_eq!(
+        dup.edit_mode,
+        BlockEditMode::MarkdownFormat,
+        "duplicated note must preserve edit mode"
+    );
+    assert_eq!(
+        dup.font_override
+            .as_ref()
+            .and_then(|ov| ov.latin_family.as_deref()),
+        Some("Menlo"),
+        "duplicated note must preserve per-note font override"
+    );
+    assert!(
+        std::path::Path::new(&dup.file_path).exists(),
+        "duplicated note must exist on disk"
+    );
+}
+
+#[test]
+fn test_delete_block_moves_to_trash_and_undo_restores_block() {
+    let dir = tempdir().expect("create temp root");
+    let engine = KenarNevisEngine::open(
+        dir.path().join("cfg").to_string_lossy().into_owned(),
+        Some(dir.path().join("vault").to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let s1 = engine
+        .create_block(None, "# Keep Me".into())
+        .expect("create first");
+    let keep_id = s1.blocks[0].id.clone();
+    let s2 = engine
+        .create_block(None, "# Trash Me\nImportant body".into())
+        .expect("create second");
+    let trash_id = s2.blocks[0].id.clone();
+    let trash_file_path = s2.blocks[0].file_path.clone();
+
+    engine
+        .set_block_tint(trash_id.clone(), AccentTint::Orange)
+        .expect("set Orange tint");
+
+    let after_delete = engine
+        .delete_block(trash_id.clone())
+        .expect("delete block to Trash");
+    assert_eq!(
+        after_delete.blocks.len(),
+        1,
+        "folder must have 1 remaining block after delete"
+    );
+    assert_eq!(
+        after_delete.blocks[0].id, keep_id,
+        "non-deleted block must remain in folder"
+    );
+    assert!(after_delete.can_undo, "delete must be undoable");
+    assert!(
+        !std::path::Path::new(&trash_file_path).exists(),
+        "deleted file must no longer exist in Vault"
+    );
+
+    // Undo restores the note from Trash back into the Vault with original metadata and order.
+    let after_undo = engine.undo_last_action().expect("undo delete");
+    assert_eq!(
+        after_undo.blocks.len(),
+        2,
+        "undoing delete must restore both blocks in folder"
+    );
+    assert_eq!(
+        after_undo.blocks[0].id, trash_id,
+        "restored block must return to its original order"
+    );
+    assert_eq!(
+        after_undo.blocks[0].markdown, "# Trash Me\nImportant body",
+        "restored block must preserve original markdown content"
+    );
+    assert_eq!(
+        after_undo.blocks[0].tint,
+        AccentTint::Orange,
+        "restored block must preserve accent tint"
+    );
+    assert!(
+        std::path::Path::new(&after_undo.blocks[0].file_path).exists(),
+        "restored note file must exist in Vault again"
+    );
+}
+
+#[test]
+fn test_reorder_block_undo_restores_previous_order() {
+    let dir = tempdir().expect("create temp root");
+    let engine = KenarNevisEngine::open(
+        dir.path().join("cfg").to_string_lossy().into_owned(),
+        Some(dir.path().join("vault").to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let _ = engine.create_block(None, "# Third".into()).expect("third");
+    let _ = engine
+        .create_block(None, "# Second".into())
+        .expect("second");
+    let snap = engine.create_block(None, "# First".into()).expect("first");
+    let initial_ids: Vec<String> = snap.blocks.iter().map(|b| b.id.clone()).collect();
+    assert_eq!(initial_ids.len(), 3, "test setup must create 3 blocks");
+
+    let reordered = engine
+        .reorder_block(initial_ids[2].clone(), 0)
+        .expect("reorder last to top");
+    assert!(reordered.can_undo, "reorder must be undoable");
+    assert_eq!(
+        reordered.blocks[0].id, initial_ids[2],
+        "reordered block must move to index 0"
+    );
+
+    let undone = engine.undo_last_action().expect("undo reorder");
+    let restored_ids: Vec<String> = undone.blocks.iter().map(|b| b.id.clone()).collect();
+    assert_eq!(
+        restored_ids, initial_ids,
+        "undo must restore the exact previous block order"
+    );
+}

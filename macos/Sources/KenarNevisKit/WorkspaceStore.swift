@@ -10,10 +10,24 @@ public enum EdgeSidebarScreen: Equatable, Sendable {
     case folderView(folderId: String)
 }
 
+/// Brief transient banner displayed after move/delete actions with an optional Undo action.
+public struct WorkspaceToast: Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let message: String
+    public let canUndo: Bool
+
+    public init(id: UUID = UUID(), message: String, canUndo: Bool) {
+        self.id = id
+        self.message = message
+        self.canUndo = canUndo
+    }
+}
+
 /// Observable SwiftUI facade around the authoritative Rust `KenarNevisEngine` (`CoreBridge`).
 @MainActor
 public final class WorkspaceStore: ObservableObject {
     private let engine: KenarNevisEngine
+    private var toastDismissTask: Task<Void, Never>?
 
     @Published public private(set) var snapshot: WorkspaceSnapshot
     @Published public var isSidebarVisible: Bool = false
@@ -24,15 +38,22 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var pendingDeleteFolderId: String?
     @Published public var focusedBlockId: String?
     @Published public var editorFocusRequestBlockId: String?
+    @Published public var movePopoverBlockId: String?
     @Published public var isSettingsPresented: Bool = false
     @Published public var isSearchVisible: Bool = false
     @Published public var isSearchFocusedRequested: Bool = false
     @Published public var isTextInputActive: Bool = false
+    @Published public var activeToast: WorkspaceToast?
     @Published public var lastErrorMessage: String?
 
     public var onChromeSettingsChanged: ((AppSettings) -> Void)?
     public var onTextInputFocusChanged: ((Bool) -> Void)?
     public var trashFolderItem: (URL) throws -> URL? = { url in
+        var resultingURL: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+        return resultingURL as URL?
+    }
+    public var trashNoteItem: (URL) throws -> URL? = { url in
         var resultingURL: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
         return resultingURL as URL?
@@ -407,6 +428,24 @@ public final class WorkspaceStore: ObservableObject {
         }
     }
 
+    public var canUndo: Bool {
+        snapshot.canUndo
+    }
+
+    @discardableResult
+    public func duplicateBlock(_ blockId: String) -> String? {
+        let beforeIds = Set(snapshot.blocks.map(\.id))
+        performMutation {
+            try engine.duplicateBlock(blockId: blockId)
+        }
+        guard lastErrorMessage == nil else { return nil }
+        let duplicatedId = snapshot.blocks.first(where: { !beforeIds.contains($0.id) })?.id
+        if let duplicatedId {
+            focusedBlockId = duplicatedId
+        }
+        return duplicatedId
+    }
+
     public func reorderBlock(_ blockId: String, toVisualIndex index: UInt32) {
         performMutation {
             try engine.reorderBlock(blockId: blockId, targetVisualIndex: index)
@@ -414,18 +453,102 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     public func moveBlock(_ blockId: String, toFolderId targetFolderId: String) {
+        let destinationName = snapshot.folders.first(where: { $0.id == targetFolderId })?.name
         performMutation {
             try engine.moveBlockToFolder(blockId: blockId, targetFolderId: targetFolderId)
         }
-    }
-
-    public func deleteBlock(_ blockId: String) {
-        performMutation {
-            try engine.deleteBlock(blockId: blockId)
-        }
+        guard lastErrorMessage == nil else { return }
         if focusedBlockId == blockId {
             focusedBlockId = snapshot.blocks.first?.id
         }
+        if let destinationName {
+            presentToast(
+                message: "\(snapshot.strings.movedToPrefix) \(destinationName)",
+                canUndo: snapshot.canUndo
+            )
+        }
+    }
+
+    @discardableResult
+    public func createFolderAndMoveBlock(
+        _ blockId: String,
+        newFolderName: String
+    ) -> FolderSummary? {
+        let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let previousActiveFolderId = snapshot.activeFolderId
+        let beforeIds = Set(snapshot.folders.map(\.id))
+
+        performMutation {
+            try engine.createFolder(name: trimmed)
+        }
+        guard lastErrorMessage == nil,
+              let created = snapshot.folders.first(where: { !beforeIds.contains($0.id) })
+                ?? snapshot.folders.first(where: { $0.id == snapshot.activeFolderId })
+        else {
+            return nil
+        }
+
+        // Restore active folder to the current Folder View before moving so the card animates out.
+        if !previousActiveFolderId.isEmpty && previousActiveFolderId != created.id {
+            performMutation {
+                try engine.setActiveFolder(folderId: previousActiveFolderId)
+            }
+        }
+        moveBlock(blockId, toFolderId: created.id)
+        return snapshot.folders.first(where: { $0.id == created.id }) ?? created
+    }
+
+    public func deleteBlock(_ blockId: String) {
+        let block = snapshot.blocks.first(where: { $0.id == blockId })
+        var trashedPath: String?
+        if let block {
+            let fileURL = URL(fileURLWithPath: block.filePath)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                do {
+                    trashedPath = try trashNoteItem(fileURL)?.path
+                } catch {
+                    lastErrorMessage = error.localizedDescription
+                    return
+                }
+            }
+        }
+        performMutation {
+            try engine.deleteBlockWithTrashPath(blockId: blockId, trashedPath: trashedPath)
+        }
+        guard lastErrorMessage == nil else { return }
+        if focusedBlockId == blockId {
+            focusedBlockId = snapshot.blocks.first?.id
+        }
+        presentToast(
+            message: snapshot.strings.movedToTrashToast,
+            canUndo: snapshot.canUndo
+        )
+    }
+
+    public func undoLastWorkspaceAction() {
+        guard snapshot.canUndo else { return }
+        dismissToast()
+        performMutation {
+            try engine.undoLastAction()
+        }
+    }
+
+    public func presentToast(message: String, canUndo: Bool) {
+        toastDismissTask?.cancel()
+        let toast = WorkspaceToast(message: message, canUndo: canUndo)
+        activeToast = toast
+        toastDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, self?.activeToast?.id == toast.id else { return }
+            self?.activeToast = nil
+        }
+    }
+
+    public func dismissToast() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        activeToast = nil
     }
 
     public func updateSettings(_ mutate: (inout AppSettings) -> Void) {

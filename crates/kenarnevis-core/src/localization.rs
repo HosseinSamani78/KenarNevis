@@ -1,5 +1,5 @@
 use crate::models::{CalendarKind, LocalizedStrings, NumeralKind, UiLocale};
-use chrono::{Datelike, Local, TimeZone};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 
 const PERSIAN_MONTHS_FA: [&str; 12] = [
     "فروردین",
@@ -140,7 +140,48 @@ pub fn format_timestamp_ms(
         .timestamp_millis_opt(timestamp_ms)
         .single()
         .unwrap_or_else(Local::now);
-    format_civil_date(dt.year(), dt.month(), dt.day(), calendar, numerals, locale)
+    format_civil_datetime(
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        calendar,
+        numerals,
+        locale,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn format_civil_datetime(
+    gy: i32,
+    gm: u32,
+    gd: u32,
+    hour: u32,
+    minute: u32,
+    calendar: CalendarKind,
+    numerals: NumeralKind,
+    locale: UiLocale,
+) -> String {
+    let raw = match (calendar, locale) {
+        (CalendarKind::Jalali, UiLocale::Fa) => {
+            let (jy, jm, jd) = gregorian_to_jalali(gy, gm, gd);
+            let month_name = PERSIAN_MONTHS_FA[jm.saturating_sub(1).min(11) as usize];
+            format!("{jd} {month_name} {jy}، {hour:02}:{minute:02}")
+        }
+        (CalendarKind::Jalali, UiLocale::En) => {
+            let (jy, jm, jd) = gregorian_to_jalali(gy, gm, gd);
+            let month_name = PERSIAN_MONTHS_EN[jm.saturating_sub(1).min(11) as usize];
+            format!("{jd} {month_name} {jy}, {hour:02}:{minute:02}")
+        }
+        (CalendarKind::Gregorian, UiLocale::Fa) => {
+            format!("{gd:02}/{gm:02}/{gy:04}، {hour:02}:{minute:02}")
+        }
+        (CalendarKind::Gregorian, UiLocale::En) => {
+            format!("{gd:02}/{gm:02}/{gy:04}, {hour:02}:{minute:02}")
+        }
+    };
+    apply_numeral_kind(&raw, numerals)
 }
 
 pub fn format_civil_date(
@@ -234,6 +275,15 @@ pub fn localized_strings(locale: UiLocale) -> LocalizedStrings {
                 "این پوشه و یادداشت‌های داخل آن به سطل زباله مک منتقل می‌شوند.".into(),
             move_to_trash_label: "انتقال به سطل زباله".into(),
             cancel_label: "انصراف".into(),
+            font_override_label: "تنظیم فونت یادداشت".into(),
+            share_label: "اشتراک‌گذاری".into(),
+            tint_label: "رنگ کارت".into(),
+            duplicate_label: "تکثیر یادداشت".into(),
+            move_to_folder_label: "انتقال به پوشه".into(),
+            new_folder_ellipsis_label: "پوشه جدید…".into(),
+            moved_to_prefix: "منتقل شد به".into(),
+            moved_to_trash_toast: "به سطل زباله منتقل شد".into(),
+            undo_label: "بازگردانی".into(),
         },
         UiLocale::En => LocalizedStrings {
             app_name: "KenarNevis".into(),
@@ -293,6 +343,15 @@ pub fn localized_strings(locale: UiLocale) -> LocalizedStrings {
                 "This folder and its notes will be moved to the macOS Trash.".into(),
             move_to_trash_label: "Move to Trash".into(),
             cancel_label: "Cancel".into(),
+            font_override_label: "Note Font".into(),
+            share_label: "Share".into(),
+            tint_label: "Tint".into(),
+            duplicate_label: "Duplicate".into(),
+            move_to_folder_label: "Move to Folder".into(),
+            new_folder_ellipsis_label: "New Folder…".into(),
+            moved_to_prefix: "Moved to".into(),
+            moved_to_trash_toast: "Moved to Trash".into(),
+            undo_label: "Undo".into(),
         },
     }
 }
@@ -336,6 +395,69 @@ mod tests {
             UiLocale::En,
         );
         assert_eq!(en_greg, "Dec 8, 2026");
+    }
+
+    #[test]
+    fn test_format_civil_datetime_gregorian_and_jalali_with_time() {
+        let fa_jalali = format_civil_datetime(
+            2026,
+            12,
+            8,
+            14,
+            5,
+            CalendarKind::Jalali,
+            NumeralKind::Persian,
+            UiLocale::Fa,
+        );
+        assert_eq!(
+            fa_jalali, "۱۷ آذر ۱۴۰۵، ۱۴:۰۵",
+            "fa Jalali timestamp must include Persian date and HH:mm time with Persian digits"
+        );
+
+        let en_greg = format_civil_datetime(
+            2026,
+            12,
+            8,
+            9,
+            7,
+            CalendarKind::Gregorian,
+            NumeralKind::Latin,
+            UiLocale::En,
+        );
+        assert_eq!(
+            en_greg, "08/12/2026, 09:07",
+            "Gregorian timestamp must format as dd/MM/yyyy, HH:mm"
+        );
+
+        let fa_greg = format_civil_datetime(
+            2026,
+            12,
+            8,
+            18,
+            30,
+            CalendarKind::Gregorian,
+            NumeralKind::Persian,
+            UiLocale::Fa,
+        );
+        assert_eq!(
+            fa_greg, "۰۸/۱۲/۲۰۲۶، ۱۸:۳۰",
+            "fa Gregorian timestamp must format dd/MM/yyyy with Persian digits and time"
+        );
+
+        let en_jalali = format_civil_datetime(
+            2026,
+            12,
+            8,
+            14,
+            5,
+            CalendarKind::Jalali,
+            NumeralKind::Latin,
+            UiLocale::En,
+        );
+        assert_eq!(
+            en_jalali, "17 Azar 1405, 14:05",
+            "en Jalali timestamp must include Jalali date and HH:mm time"
+        );
     }
 
     #[test]

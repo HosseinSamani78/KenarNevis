@@ -299,6 +299,15 @@ pub struct LocalizedStrings {
     pub delete_folder_confirm_message: String,
     pub move_to_trash_label: String,
     pub cancel_label: String,
+    pub font_override_label: String,
+    pub share_label: String,
+    pub tint_label: String,
+    pub duplicate_label: String,
+    pub move_to_folder_label: String,
+    pub new_folder_ellipsis_label: String,
+    pub moved_to_prefix: String,
+    pub moved_to_trash_toast: String,
+    pub undo_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -310,6 +319,7 @@ pub struct WorkspaceSnapshot {
     pub search_query: String,
     pub blocks: Vec<NoteBlock>,
     pub strings: LocalizedStrings,
+    pub can_undo: bool,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error, PartialEq, Eq)]

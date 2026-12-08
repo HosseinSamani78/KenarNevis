@@ -68,6 +68,31 @@ impl Default for VaultLayout {
     }
 }
 
+const MAX_UNDO_ENTRIES: usize = 50;
+
+#[derive(Debug, Clone)]
+enum BlockUndoEntry {
+    Delete {
+        meta: PersistedBlockMeta,
+        markdown: String,
+        trashed_path: Option<PathBuf>,
+        previous_folder_orders: Vec<(String, u32)>,
+    },
+    Move {
+        block_id: String,
+        from_folder_id: String,
+        to_folder_id: String,
+        previous_file_name: String,
+        previous_updated_at_ms: i64,
+        previous_source_orders: Vec<(String, u32)>,
+        previous_target_orders: Vec<(String, u32)>,
+    },
+    Reorder {
+        folder_id: String,
+        previous_orders: Vec<(String, u32)>,
+    },
+}
+
 pub struct WorkspaceState {
     config_dir: PathBuf,
     settings: AppSettings,
@@ -75,6 +100,7 @@ pub struct WorkspaceState {
     layout: VaultLayout,
     block_contents: HashMap<String, String>,
     search_query: String,
+    undo_stack: Vec<BlockUndoEntry>,
 }
 
 impl WorkspaceState {
@@ -104,6 +130,7 @@ impl WorkspaceState {
             layout,
             block_contents: HashMap::new(),
             search_query: String::new(),
+            undo_stack: Vec::new(),
         };
 
         state.reconcile_with_disk(is_brand_new_vault)?;
@@ -230,6 +257,7 @@ impl WorkspaceState {
             search_query: self.search_query.clone(),
             blocks,
             strings: localized_strings(self.settings.ui_locale),
+            can_undo: !self.undo_stack.is_empty(),
         }
     }
 
@@ -609,6 +637,8 @@ impl WorkspaceState {
                 message: format!("block '{block_id}' not found in folder"),
             })?;
 
+        let previous_orders = self.folder_order_snapshot(&folder_id);
+
         let moved = folder_blocks.remove(from_idx);
         let pinned_count = folder_blocks.iter().filter(|b| b.pinned).count();
         let clamped_target = if moved.pinned {
@@ -626,12 +656,91 @@ impl WorkspaceState {
             .map(|(idx, b)| (b.id, idx as u32))
             .collect();
 
+        let order_changed = self.layout.blocks.iter().any(|block| {
+            updated_orders
+                .get(&block.id)
+                .is_some_and(|&new_order| new_order != block.order_index)
+        });
+
         for block in &mut self.layout.blocks {
             if let Some(&new_order) = updated_orders.get(&block.id) {
                 block.order_index = new_order;
             }
         }
 
+        if order_changed {
+            self.push_undo(BlockUndoEntry::Reorder {
+                folder_id,
+                previous_orders,
+            });
+        }
+
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn duplicate_block(&mut self, block_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        let source = self
+            .layout
+            .blocks
+            .iter()
+            .find(|b| b.id == block_id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("block '{block_id}' not found"),
+            })?;
+        let markdown = self
+            .block_contents
+            .get(block_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let folder_dir = self.folder_dir_name(&source.folder_id)?;
+        let stem = Path::new(&source.file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("note");
+        let new_file_name = self.unique_note_file_name(&folder_dir, stem)?;
+        let new_path = self.confined_note_path(&folder_dir, &new_file_name)?;
+        write_atomic(&new_path, markdown.as_bytes())?;
+
+        let now_ms = Utc::now().timestamp_millis();
+        let new_id = Uuid::new_v4().to_string();
+        let insert_order = if source.pinned {
+            for existing in &mut self.layout.blocks {
+                if existing.folder_id == source.folder_id && !existing.pinned {
+                    existing.order_index += 1;
+                }
+            }
+            0
+        } else {
+            for existing in &mut self.layout.blocks {
+                if existing.folder_id == source.folder_id
+                    && !existing.pinned
+                    && existing.order_index > source.order_index
+                {
+                    existing.order_index += 1;
+                }
+            }
+            source.order_index + 1
+        };
+
+        let duplicated = PersistedBlockMeta {
+            id: new_id.clone(),
+            folder_id: source.folder_id.clone(),
+            file_name: new_file_name,
+            order_index: insert_order,
+            pinned: false,
+            tint: source.tint,
+            edit_mode: source.edit_mode,
+            font_override: source.font_override.clone(),
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+
+        self.block_contents.insert(new_id, markdown);
+        self.layout.blocks.push(duplicated);
+        self.normalize_folder_order(&source.folder_id);
         self.save_layout()?;
         Ok(self.snapshot())
     }
@@ -642,13 +751,21 @@ impl WorkspaceState {
         target_folder_id: &str,
     ) -> Result<WorkspaceSnapshot, CoreError> {
         let target_dir = self.folder_dir_name(target_folder_id)?;
-        let (source_folder_id, old_file_name) = {
+        let (source_folder_id, old_file_name, moving_pinned, old_updated_at_ms) = {
             let meta = self.find_block_mut(block_id)?;
-            (meta.folder_id.clone(), meta.file_name.clone())
+            (
+                meta.folder_id.clone(),
+                meta.file_name.clone(),
+                meta.pinned,
+                meta.updated_at_ms,
+            )
         };
         if source_folder_id == target_folder_id {
             return Ok(self.snapshot());
         }
+
+        let previous_source_orders = self.folder_order_snapshot(&source_folder_id);
+        let previous_target_orders = self.folder_order_snapshot(target_folder_id);
 
         let source_dir = self.folder_dir_name(&source_folder_id)?;
         let old_path = self.confined_note_path(&source_dir, &old_file_name)?;
@@ -672,6 +789,14 @@ impl WorkspaceState {
             write_atomic(&new_path, content.as_bytes())?;
         }
 
+        // Shift existing blocks in the destination's matching pin section so the moved note
+        // lands at the very top of its section (top of unpinned section for unpinned notes).
+        for existing in &mut self.layout.blocks {
+            if existing.folder_id == target_folder_id && existing.pinned == moving_pinned {
+                existing.order_index += 1;
+            }
+        }
+
         let meta = self.find_block_mut(block_id)?;
         meta.folder_id = target_folder_id.to_string();
         meta.file_name = new_file_name;
@@ -680,11 +805,28 @@ impl WorkspaceState {
 
         self.normalize_folder_order(&source_folder_id);
         self.normalize_folder_order(target_folder_id);
+        self.push_undo(BlockUndoEntry::Move {
+            block_id: block_id.to_string(),
+            from_folder_id: source_folder_id,
+            to_folder_id: target_folder_id.to_string(),
+            previous_file_name: old_file_name,
+            previous_updated_at_ms: old_updated_at_ms,
+            previous_source_orders,
+            previous_target_orders,
+        });
         self.save_layout()?;
         Ok(self.snapshot())
     }
 
     pub fn delete_block(&mut self, block_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        self.delete_block_with_trash_path(block_id, None)
+    }
+
+    pub fn delete_block_with_trash_path(
+        &mut self,
+        block_id: &str,
+        external_trashed_path: Option<String>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
         let idx = self
             .layout
             .blocks
@@ -694,21 +836,166 @@ impl WorkspaceState {
                 message: format!("block '{block_id}' not found"),
             })?;
 
+        let folder_id = self.layout.blocks[idx].folder_id.clone();
+        let previous_folder_orders = self.folder_order_snapshot(&folder_id);
         let removed = self.layout.blocks.remove(idx);
-        self.block_contents.remove(block_id);
+        let markdown = self.block_contents.remove(block_id).unwrap_or_default();
 
+        let mut trashed_path = external_trashed_path
+            .filter(|raw| !raw.contains('\0'))
+            .map(PathBuf::from)
+            .filter(|p| {
+                p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir))
+            });
         if let Ok(folder_dir) = self.folder_dir_name(&removed.folder_id)
             && let Ok(file_path) = self.confined_note_path(&folder_dir, &removed.file_name)
             && file_path.exists()
         {
-            fs::remove_file(&file_path).map_err(|e| CoreError::Storage {
-                message: format!("remove note file: {e}"),
-            })?;
+            trashed_path = Some(move_path_to_trash(&file_path)?);
         }
 
         self.normalize_folder_order(&removed.folder_id);
+        self.push_undo(BlockUndoEntry::Delete {
+            meta: removed,
+            markdown,
+            trashed_path,
+            previous_folder_orders,
+        });
         self.save_layout()?;
         Ok(self.snapshot())
+    }
+
+    pub fn undo_last_action(&mut self) -> Result<WorkspaceSnapshot, CoreError> {
+        let Some(entry) = self.undo_stack.pop() else {
+            return Ok(self.snapshot());
+        };
+
+        match entry {
+            BlockUndoEntry::Delete {
+                mut meta,
+                markdown,
+                trashed_path,
+                previous_folder_orders,
+            } => {
+                let folder_dir = self.folder_dir_name(&meta.folder_id)?;
+                let restored_file_name =
+                    self.resolve_restore_file_name(&folder_dir, &meta.file_name)?;
+                let restored_path = self.confined_note_path(&folder_dir, &restored_file_name)?;
+
+                if let Some(trash_src) = trashed_path.filter(|p| p.exists()) {
+                    if fs::rename(&trash_src, &restored_path).is_err() {
+                        write_atomic(&restored_path, markdown.as_bytes())?;
+                    }
+                } else {
+                    write_atomic(&restored_path, markdown.as_bytes())?;
+                }
+
+                meta.file_name = restored_file_name;
+                let restored_folder_id = meta.folder_id.clone();
+                self.block_contents.insert(meta.id.clone(), markdown);
+                self.layout.blocks.push(meta);
+                self.restore_folder_orders(&restored_folder_id, &previous_folder_orders);
+                self.normalize_folder_order(&restored_folder_id);
+                self.save_layout()?;
+            }
+            BlockUndoEntry::Move {
+                block_id,
+                from_folder_id,
+                to_folder_id,
+                previous_file_name,
+                previous_updated_at_ms,
+                previous_source_orders,
+                previous_target_orders,
+            } => {
+                let source_dir = self.folder_dir_name(&from_folder_id)?;
+                let current_folder_id = self.find_block_mut(&block_id)?.folder_id.clone();
+                let current_file_name = self.find_block_mut(&block_id)?.file_name.clone();
+                let current_dir = self.folder_dir_name(&current_folder_id)?;
+                let current_path = self.confined_note_path(&current_dir, &current_file_name)?;
+
+                let restored_file_name =
+                    self.resolve_restore_file_name(&source_dir, &previous_file_name)?;
+                let restored_path = self.confined_note_path(&source_dir, &restored_file_name)?;
+
+                if current_path.exists() {
+                    fs::rename(&current_path, &restored_path).map_err(|e| CoreError::Storage {
+                        message: format!("undo move note file: {e}"),
+                    })?;
+                } else {
+                    let content = self
+                        .block_contents
+                        .get(&block_id)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    write_atomic(&restored_path, content.as_bytes())?;
+                }
+
+                let meta = self.find_block_mut(&block_id)?;
+                meta.folder_id = from_folder_id.clone();
+                meta.file_name = restored_file_name;
+                meta.updated_at_ms = previous_updated_at_ms;
+
+                self.restore_folder_orders(&from_folder_id, &previous_source_orders);
+                self.restore_folder_orders(&to_folder_id, &previous_target_orders);
+                self.normalize_folder_order(&from_folder_id);
+                self.normalize_folder_order(&to_folder_id);
+                self.save_layout()?;
+            }
+            BlockUndoEntry::Reorder {
+                folder_id,
+                previous_orders,
+            } => {
+                self.restore_folder_orders(&folder_id, &previous_orders);
+                self.normalize_folder_order(&folder_id);
+                self.save_layout()?;
+            }
+        }
+
+        Ok(self.snapshot())
+    }
+
+    fn resolve_restore_file_name(
+        &self,
+        folder_dir: &str,
+        preferred_file_name: &str,
+    ) -> Result<String, CoreError> {
+        let preferred_path = self.confined_note_path(folder_dir, preferred_file_name)?;
+        if !preferred_path.exists() {
+            return Ok(preferred_file_name.to_string());
+        }
+        let stem = Path::new(preferred_file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("note");
+        self.unique_note_file_name(folder_dir, stem)
+    }
+
+    fn push_undo(&mut self, entry: BlockUndoEntry) {
+        self.undo_stack.push(entry);
+        if self.undo_stack.len() > MAX_UNDO_ENTRIES {
+            let overflow = self.undo_stack.len() - MAX_UNDO_ENTRIES;
+            self.undo_stack.drain(0..overflow);
+        }
+    }
+
+    fn folder_order_snapshot(&self, folder_id: &str) -> Vec<(String, u32)> {
+        self.layout
+            .blocks
+            .iter()
+            .filter(|b| b.folder_id == folder_id)
+            .map(|b| (b.id.clone(), b.order_index))
+            .collect()
+    }
+
+    fn restore_folder_orders(&mut self, folder_id: &str, saved: &[(String, u32)]) {
+        let map: HashMap<&str, u32> = saved.iter().map(|(id, idx)| (id.as_str(), *idx)).collect();
+        for block in &mut self.layout.blocks {
+            if block.folder_id == folder_id
+                && let Some(&order) = map.get(block.id.as_str())
+            {
+                block.order_index = order;
+            }
+        }
     }
 
     pub fn update_settings(
@@ -731,6 +1018,7 @@ impl WorkspaceState {
             self.vault_root = new_vault_root;
             self.layout = load_or_default_layout(&self.vault_root)?;
             self.block_contents.clear();
+            self.undo_stack.clear();
             self.reconcile_with_disk(is_brand_new)?;
         }
 
@@ -1048,7 +1336,7 @@ impl WorkspaceState {
         }
         let mut suffix = 2u32;
         loop {
-            let next = format!("{safe_stem}-{suffix}.md");
+            let next = format!("{safe_stem} {suffix}.md");
             if !folder_path.join(&next).exists() {
                 return Ok(next);
             }
@@ -1215,26 +1503,37 @@ fn validate_folder_name_for_fs(input: &str) -> Result<String, CoreError> {
 }
 
 fn move_dir_to_trash(dir_path: &Path) -> Result<(), CoreError> {
+    let _ = move_path_to_trash(dir_path)?;
+    Ok(())
+}
+
+fn move_path_to_trash(path: &Path) -> Result<PathBuf, CoreError> {
     let home = std::env::var("HOME").map_err(|_| CoreError::Storage {
         message: "HOME is unset; cannot locate macOS Trash".into(),
     })?;
     let trash_dir = PathBuf::from(home).join(".Trash");
     ensure_dir(&trash_dir)?;
 
-    let base_name = dir_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Folder");
-    let mut target = trash_dir.join(base_name);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("item");
+    let mut target = trash_dir.join(file_name);
     let mut suffix = 2u32;
     while target.exists() {
-        target = trash_dir.join(format!("{base_name} {suffix}"));
+        let candidate = match (
+            path.is_file(),
+            path.file_stem().and_then(|s| s.to_str()),
+            path.extension().and_then(|e| e.to_str()),
+        ) {
+            (true, Some(stem), Some(ext)) => format!("{stem} {suffix}.{ext}"),
+            _ => format!("{file_name} {suffix}"),
+        };
+        target = trash_dir.join(candidate);
         suffix += 1;
     }
 
-    fs::rename(dir_path, &target).map_err(|e| CoreError::Storage {
-        message: format!("move folder to macOS Trash: {e}"),
-    })
+    fs::rename(path, &target).map_err(|e| CoreError::Storage {
+        message: format!("move item to macOS Trash: {e}"),
+    })?;
+    Ok(target)
 }
 
 fn sanitize_name_for_fs(input: &str) -> Result<String, CoreError> {

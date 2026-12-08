@@ -76,6 +76,55 @@ public enum NoteCardLayoutMetrics {
     }
 }
 
+/// Metrics and fade calculations for the hover/focus `NoteBlock` Card Footer (spec §5.4, §6.3, §6.4).
+public enum NoteCardFooterMetrics {
+    public static let footerHeight: CGFloat = 32
+    public static let iconGlyphSize: CGFloat = 16
+    public static let buttonHitTarget: CGFloat = KenarChromeMetrics.minimumHitTarget
+    public static let timestampFontSize: CGFloat = 11.5
+    public static let normalRevealDuration: TimeInterval = 0.12
+
+    public struct FadeStopLocations: Equatable, Sendable {
+        public let opaqueEnd: CGFloat
+        public let clearStart: CGFloat
+    }
+
+    public static func revealDuration(reduceMotion: Bool) -> TimeInterval {
+        reduceMotion ? KenarMotion.reduceMotionCrossfadeDuration : normalRevealDuration
+    }
+
+    /// Computes normalized gradient stop locations (`0.0...1.0`) for the bottom-edge alpha mask
+    /// on square-capped overflowing cards. Because the text view is inset by `bottomPadding`
+    /// (`innerPadding = 14pt`) while the footer (`32pt`) overlays the outer card bottom, only
+    /// `footerHeight - bottomPadding` (`18pt`) intrudes into the masked text area, positioning
+    /// the alpha fade immediately above the footer's top edge.
+    public static func bottomFadeLocations(
+        contentHeight: CGFloat,
+        isFooterVisible: Bool,
+        bottomPadding: CGFloat = NoteCardLayoutMetrics.innerPadding
+    ) -> FadeStopLocations {
+        let safeHeight = max(1.0, contentHeight)
+        let footerOverlap = isFooterVisible ? max(0.0, footerHeight - bottomPadding) : 0.0
+        let footerFraction = min(0.5, footerOverlap / safeHeight)
+        let clearStart = max(0.0, 1.0 - footerFraction)
+        let fadeFraction = min(clearStart, NoteCardLayoutMetrics.bottomFadeHeight / safeHeight)
+        let opaqueEnd = max(0.0, clearStart - fadeFraction)
+        return FadeStopLocations(opaqueEnd: opaqueEnd, clearStart: clearStart)
+    }
+}
+
+/// Mode-aware Share payload builder adhering to ADR-0005 (`Rendered` -> plain text, `MarkdownFormat` -> raw Markdown).
+public enum NoteBlockSharePayload {
+    public static func text(for markdown: String, editMode: BlockEditMode) -> String {
+        switch editMode {
+        case .rendered:
+            return markdownToPlainText(markdown: markdown)
+        case .markdownFormat:
+            return markdown
+        }
+    }
+}
+
 /// Named motion primitives adhering to Apple platform spring & accessibility conventions.
 public enum KenarMotion {
     public static let panelSpringResponse: Double = 0.35
