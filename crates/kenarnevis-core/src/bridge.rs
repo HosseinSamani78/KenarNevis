@@ -1,8 +1,10 @@
 use crate::localization::apply_numeral_kind;
-use crate::markdown::{detect_first_strong_direction, strip_markdown_to_plain_text};
+use crate::markdown::{
+    detect_first_strong_direction, parse_markdown_document_spans, strip_markdown_to_plain_text,
+};
 use crate::models::{
     AccentTint, AppSettings, BlockEditMode, BlockFontOverride, CoreError, FolderSortOrder,
-    NumeralKind, WorkspaceSnapshot, WritingDirection,
+    MarkdownDocumentSpans, NumeralKind, WorkspaceSnapshot, WritingDirection,
 };
 use crate::vault::WorkspaceState;
 use std::path::PathBuf;
@@ -24,6 +26,13 @@ pub fn detect_writing_direction(text: String) -> WritingDirection {
 #[uniffi::export]
 pub fn format_numerals(text: String, kind: NumeralKind) -> String {
     apply_numeral_kind(&text, kind)
+}
+
+/// Pure helper exposed across CoreBridge for parsing Markdown lines, block prefixes,
+/// per-line RTL/LTR direction hints, and inline spans with UTF-16 offsets.
+#[uniffi::export]
+pub fn parse_markdown_spans(markdown: String) -> MarkdownDocumentSpans {
+    parse_markdown_document_spans(&markdown)
 }
 
 /// Authoritative CoreBridge engine managing Vault persistence, Folders, and single-column NoteBlock state.

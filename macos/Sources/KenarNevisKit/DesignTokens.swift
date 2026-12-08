@@ -386,6 +386,66 @@ public enum KenarPalette {
         case .gray: return Color.gray
         }
     }
+
+    /// Yellow-green highlighter fill for `==highlight==` spans with light and dark adaptations (spec §5.3, §6.2).
+    public static func highlightNSColor(isDarkMode: Bool) -> NSColor {
+        if isDarkMode {
+            return NSColor(srgbRed: 0.62, green: 0.82, blue: 0.24, alpha: 0.36)
+        } else {
+            return NSColor(srgbRed: 0.78, green: 0.94, blue: 0.36, alpha: 0.52)
+        }
+    }
+
+    /// Tint-colored fill for checked `14pt` circular checklist badges (spec §5.3).
+    public static func checkboxFillNSColor(for tint: AccentTint, isDarkMode: Bool) -> NSColor {
+        switch tint {
+        case .none:
+            return .controlAccentColor
+        case .blue:
+            return isDarkMode
+                ? NSColor(srgbRed: 0.35, green: 0.64, blue: 1.00, alpha: 1.0)
+                : NSColor(srgbRed: 0.14, green: 0.48, blue: 0.92, alpha: 1.0)
+        case .pink:
+            return isDarkMode
+                ? NSColor(srgbRed: 0.96, green: 0.42, blue: 0.60, alpha: 1.0)
+                : NSColor(srgbRed: 0.88, green: 0.24, blue: 0.46, alpha: 1.0)
+        case .green:
+            return isDarkMode
+                ? NSColor(srgbRed: 0.32, green: 0.78, blue: 0.46, alpha: 1.0)
+                : NSColor(srgbRed: 0.18, green: 0.64, blue: 0.34, alpha: 1.0)
+        case .yellow:
+            return isDarkMode
+                ? NSColor(srgbRed: 0.94, green: 0.76, blue: 0.24, alpha: 1.0)
+                : NSColor(srgbRed: 0.80, green: 0.58, blue: 0.08, alpha: 1.0)
+        case .purple:
+            return isDarkMode
+                ? NSColor(srgbRed: 0.70, green: 0.52, blue: 0.98, alpha: 1.0)
+                : NSColor(srgbRed: 0.54, green: 0.30, blue: 0.84, alpha: 1.0)
+        case .orange:
+            return isDarkMode
+                ? NSColor(srgbRed: 0.98, green: 0.60, blue: 0.26, alpha: 1.0)
+                : NSColor(srgbRed: 0.88, green: 0.44, blue: 0.12, alpha: 1.0)
+        case .gray:
+            return isDarkMode
+                ? NSColor(srgbRed: 0.62, green: 0.65, blue: 0.70, alpha: 1.0)
+                : NSColor(srgbRed: 0.44, green: 0.47, blue: 0.52, alpha: 1.0)
+        }
+    }
+
+    /// Vertical accent quote bar color for rendered blockquotes.
+    public static func blockquoteBarNSColor(for tint: AccentTint, isDarkMode: Bool) -> NSColor {
+        checkboxFillNSColor(for: tint, isDarkMode: isDarkMode).withAlphaComponent(isDarkMode ? 0.78 : 0.68)
+    }
+
+    /// Parses a `#rrggbb` hex string into an `NSColor` for inline color swatch dots.
+    public static func swatchNSColor(fromHex hex: String) -> NSColor? {
+        guard hex.count == 7, hex.hasPrefix("#") else { return nil }
+        guard let rgb = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        let r = CGFloat((rgb >> 16) & 0xFF) / 255.0
+        let g = CGFloat((rgb >> 8) & 0xFF) / 255.0
+        let b = CGFloat(rgb & 0xFF) / 255.0
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+    }
 }
 
 /// Single shared shape fill switching between system Material and Reduce-Transparency opaque backings.

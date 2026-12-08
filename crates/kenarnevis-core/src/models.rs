@@ -331,3 +331,65 @@ pub enum CoreError {
     #[error("Vault storage failure: {message}")]
     Storage { message: String },
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum MarkdownLineKind {
+    Paragraph,
+    Heading { level: u8 },
+    Checklist { checked: bool, bullet: String },
+    UnorderedList { bullet: String },
+    OrderedList { number: u32 },
+    Blockquote { depth: u8 },
+    CodeFenceDelimiter,
+    CodeFenceBody,
+    Blank,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum MarkdownInlineKind {
+    Bold,
+    Italic,
+    Code,
+    Highlight,
+    Strikethrough,
+    ColorSwatch { hex: String },
+    Link { url: String },
+    BareUrl { url: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct MarkdownInlineSpan {
+    pub kind: MarkdownInlineKind,
+    /// Full span in UTF-16 code units relative to document start (including delimiters).
+    pub full_start: u32,
+    pub full_len: u32,
+    /// Visible content span in UTF-16 code units relative to document start (excluding delimiters).
+    pub content_start: u32,
+    pub content_len: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct MarkdownParsedLine {
+    pub line_index: u32,
+    pub kind: MarkdownLineKind,
+    /// Full line range in UTF-16 code units relative to document start (excluding trailing `\n`).
+    pub line_start: u32,
+    pub line_len: u32,
+    /// Leading indentation in spaces (tabs counted as 2 spaces).
+    pub indent_spaces: u32,
+    /// Leading block-syntax prefix range in UTF-16 code units (e.g. `- [ ] `, `### `, `> `, `1. `).
+    pub prefix_start: u32,
+    pub prefix_len: u32,
+    /// Visible line content range after the block prefix in UTF-16 code units.
+    pub content_start: u32,
+    pub content_len: u32,
+    /// Detected writing direction of this line (ignoring Markdown prefixes and leading inline code).
+    pub detected_direction: WritingDirection,
+    /// Inline formatting spans inside this line's content, ordered by `full_start`.
+    pub spans: Vec<MarkdownInlineSpan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct MarkdownDocumentSpans {
+    pub lines: Vec<MarkdownParsedLine>,
+}

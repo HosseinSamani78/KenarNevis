@@ -60,6 +60,7 @@ public struct NoteBlockCardView: View {
             effectiveDirection: block.effectiveDirection,
             tint: block.tint,
             isDarkMode: colorScheme == .dark,
+            numeralKind: store.snapshot.settings.numeralKind,
             isBlockFocused: isFocused,
             isOverflowing: layout.isOverflowing,
             availableWidth: textAvailableWidth,

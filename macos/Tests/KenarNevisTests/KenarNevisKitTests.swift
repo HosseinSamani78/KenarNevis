@@ -116,7 +116,7 @@ final class KenarNevisKitTests: XCTestCase {
             writingDirection: .auto
         )
 
-        // 1. Rendered mode hides `# ` syntax and assigns RTL to line 1, LTR to line 2.
+        // 1. Rendered mode removes `# ` and `**` syntax completely (no 0.1pt hack) and assigns RTL to line 1, LTR to line 2.
         textView.editMode = .rendered
         DualModeMarkdownStyler.applyStyling(
             to: textView,
@@ -127,13 +127,14 @@ final class KenarNevisKitTests: XCTestCase {
         )
 
         let storage = try XCTUnwrap(textView.textStorage)
-        let hashFont = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-        XCTAssertLessThan(hashFont?.pointSize ?? 99, 1.0, "Heading `# ` hidden in Rendered mode")
+        XCTAssertEqual(storage.string, "سلام دنیا\nEnglish bold line", "Rendered mode must strip raw syntax without hidden phantom chars")
+        let titleFont = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertGreaterThan(titleFont?.pointSize ?? 0, 14.0, "Rendered heading text must use readable title font size")
 
-        let para0 = storage.attribute(.paragraphStyle, at: 2, effectiveRange: nil) as? NSParagraphStyle
+        let para0 = storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         XCTAssertEqual(para0?.baseWritingDirection, .rightToLeft, "Persian heading aligns RTL")
 
-        let secondLineLoc = ("# سلام دنیا\n" as NSString).length + 1
+        let secondLineLoc = ("سلام دنیا\n" as NSString).length + 1
         let para1 = storage.attribute(
             .paragraphStyle,
             at: secondLineLoc,
@@ -144,11 +145,11 @@ final class KenarNevisKitTests: XCTestCase {
         let pboard = NSPasteboard.withUniqueName()
         defer { pboard.releaseGlobally() }
 
-        textView.setSelectedRange(NSRange(location: 0, length: (markdown as NSString).length))
+        textView.setSelectedRange(NSRange(location: 0, length: storage.length))
         XCTAssertTrue(textView.writeSelection(to: pboard, types: [.string]))
-        XCTAssertEqual(pboard.string(forType: .string), "سلام دنیا\n\nEnglish bold line")
+        XCTAssertEqual(pboard.string(forType: .string), "سلام دنیا\nEnglish bold line")
 
-        // 2. Switching to MarkdownFormat reveals `# ` at readable point size and copies raw Markdown.
+        // 2. Switching to MarkdownFormat restores `# ` and `**` at readable point size and copies raw Markdown.
         textView.editMode = .markdownFormat
         DualModeMarkdownStyler.applyStyling(
             to: textView,
@@ -157,9 +158,11 @@ final class KenarNevisKitTests: XCTestCase {
             blockOverride: nil,
             effectiveDirection: .rightToLeft
         )
+        XCTAssertEqual(storage.string, markdown, "MarkdownFormat must display exact raw Markdown")
         let visibleHashFont = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         XCTAssertGreaterThan(visibleHashFont?.pointSize ?? 0, 12.0, "`# ` visible in MarkdownFormat")
 
+        textView.setSelectedRange(NSRange(location: 0, length: storage.length))
         XCTAssertTrue(textView.writeSelection(to: pboard, types: [.string]))
         XCTAssertEqual(pboard.string(forType: .string), markdown)
     }
