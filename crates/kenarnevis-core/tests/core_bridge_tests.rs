@@ -1,7 +1,7 @@
 use kenarnevis_core::{
-    AccentTint, BlockEditMode, BlockFontOverride, BlockSize, CalendarKind, EdgeSide, GridSlot,
-    KenarNevisEngine, NumeralKind, UiLocale, WritingDirection, detect_writing_direction,
-    format_numerals, markdown_to_plain_text,
+    AccentTint, BlockEditMode, BlockFontOverride, BlockSize, CalendarKind, EdgeSide,
+    FolderSortOrder, GridSlot, KenarNevisEngine, NumeralKind, UiLocale, WritingDirection,
+    detect_writing_direction, format_numerals, markdown_to_plain_text,
 };
 use std::fs;
 use tempfile::tempdir;
@@ -255,5 +255,197 @@ fn test_default_global_hotkey_is_opt_cmd_n_and_menu_strings_are_localized() {
     assert_eq!(
         en_snap.strings.search_button_label, "Search",
         "English Search accessibility label must match"
+    );
+}
+
+#[test]
+fn test_folder_names_strictly_reject_slashes_and_path_traversal() {
+    let dir = tempdir().expect("create temp root");
+    let engine = KenarNevisEngine::open(
+        dir.path().join("cfg").to_string_lossy().into_owned(),
+        Some(dir.path().join("vault").to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let initial_id = engine.snapshot().folders[0].id.clone();
+
+    for bad_name in [
+        "",
+        "   ",
+        ".",
+        "..",
+        "../outside",
+        "nested/folder",
+        "nested\\folder",
+        "a/../b",
+        ".hidden",
+    ] {
+        assert!(
+            engine.create_folder(bad_name.into()).is_err(),
+            "create_folder must strictly reject invalid name '{bad_name}'"
+        );
+        assert!(
+            engine
+                .rename_folder(initial_id.clone(), bad_name.into())
+                .is_err(),
+            "rename_folder must strictly reject invalid name '{bad_name}'"
+        );
+    }
+
+    let ok_snap = engine
+        .rename_folder(initial_id.clone(), "Projects 2026".into())
+        .expect("valid rename should succeed");
+    assert_eq!(ok_snap.folders[0].name, "Projects 2026");
+}
+
+#[test]
+fn test_folder_pin_sort_reorder_and_persist_across_reopen() {
+    let dir = tempdir().expect("create temp root");
+    let config_dir = dir.path().join("cfg");
+    let vault_dir = dir.path().join("vault");
+
+    let engine = KenarNevisEngine::open(
+        config_dir.to_string_lossy().into_owned(),
+        Some(vault_dir.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let default_id = engine.snapshot().folders[0].id.clone();
+    engine
+        .rename_folder(default_id.clone(), "Gamma".into())
+        .expect("rename default to Gamma");
+    let snap_alpha = engine.create_folder("Alpha".into()).expect("create Alpha");
+    let alpha_id = snap_alpha.active_folder_id.clone();
+    let snap_beta = engine.create_folder("Beta".into()).expect("create Beta");
+    let beta_id = snap_beta.active_folder_id.clone();
+
+    // Initial manual order: Gamma, Alpha, Beta.
+    let names_manual: Vec<String> = snap_beta.folders.iter().map(|f| f.name.clone()).collect();
+    assert_eq!(names_manual, vec!["Gamma", "Alpha", "Beta"]);
+    assert_eq!(snap_beta.folder_sort_order, FolderSortOrder::Manual);
+
+    // Pin Beta -> floats to index 0 ahead of unpinned folders.
+    let snap_pinned = engine.toggle_folder_pin(beta_id.clone()).expect("pin Beta");
+    assert!(
+        snap_pinned.folders[0].pinned && snap_pinned.folders[0].id == beta_id,
+        "pinned folder must float to top"
+    );
+
+    // Sort by Name -> pinned Beta stays first, unpinned sorted alphabetically: Alpha, Gamma.
+    let snap_by_name = engine
+        .set_folder_sort_order(FolderSortOrder::Name)
+        .expect("sort by name");
+    let names_sorted: Vec<String> = snap_by_name
+        .folders
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    assert_eq!(names_sorted, vec!["Beta", "Alpha", "Gamma"]);
+    assert_eq!(snap_by_name.folder_sort_order, FolderSortOrder::Name);
+
+    // Drag unpinned Gamma above Alpha (target index 0 should clamp to index 1 below pinned Beta).
+    let snap_reordered = engine
+        .reorder_folder(default_id.clone(), 0)
+        .expect("reorder Gamma to top of unpinned section");
+    let names_reordered: Vec<String> = snap_reordered
+        .folders
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    assert_eq!(
+        names_reordered,
+        vec!["Beta", "Gamma", "Alpha"],
+        "unpinned folder cannot move above pinned folder, and reorder switches to Manual"
+    );
+    assert_eq!(snap_reordered.folder_sort_order, FolderSortOrder::Manual);
+
+    // Modify Alpha by adding a note, then sort by Modified -> Beta (pinned), Alpha (newest), Gamma.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    engine
+        .create_block(
+            Some(alpha_id.clone()),
+            "Fresh note".into(),
+            BlockSize::WideCompact,
+        )
+        .expect("create block in Alpha");
+    let snap_by_mod = engine
+        .set_folder_sort_order(FolderSortOrder::Modified)
+        .expect("sort by modified");
+    assert_eq!(snap_by_mod.folders[0].id, beta_id, "pinned stays first");
+    assert_eq!(
+        snap_by_mod.folders[1].id, alpha_id,
+        "most recently modified unpinned folder comes before older unpinned folder"
+    );
+
+    // Switch back to Manual and reopen from disk to verify persistence of pin + order.
+    engine
+        .set_folder_sort_order(FolderSortOrder::Manual)
+        .expect("restore manual sort");
+    drop(engine);
+
+    let reopened = KenarNevisEngine::open(config_dir.to_string_lossy().into_owned(), None, false)
+        .expect("reopen vault");
+    let restored = reopened.snapshot();
+    let restored_names: Vec<String> = restored.folders.iter().map(|f| f.name.clone()).collect();
+    assert_eq!(restored_names, vec!["Beta", "Gamma", "Alpha"]);
+    assert!(
+        restored.folders[0].pinned,
+        "pinned state must persist across relaunch"
+    );
+    assert!(!restored.folders[1].pinned);
+    assert!(
+        std::path::Path::new(&restored.folders[0].folder_path).exists(),
+        "folder_path must point to the real Vault directory"
+    );
+}
+
+#[test]
+fn test_delete_last_folder_allows_empty_vault_and_persists_zero_folders() {
+    let dir = tempdir().expect("create temp root");
+    let config_dir = dir.path().join("cfg");
+    let vault_dir = dir.path().join("vault");
+
+    let engine = KenarNevisEngine::open(
+        config_dir.to_string_lossy().into_owned(),
+        Some(vault_dir.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let only_folder = engine.snapshot().folders[0].clone();
+    let folder_dir = std::path::PathBuf::from(&only_folder.folder_path);
+    assert!(folder_dir.exists());
+
+    // Simulate Swift moving the folder to macOS Trash before notifying Rust, or Rust deleting it.
+    let fake_trash = dir.path().join("trash");
+    fs::create_dir_all(&fake_trash).expect("create fake trash");
+    fs::rename(&folder_dir, fake_trash.join("trashed-folder")).expect("move to fake trash");
+
+    let after_delete = engine
+        .delete_folder(only_folder.id.clone())
+        .expect("deleting the last folder must succeed");
+    assert!(
+        after_delete.folders.is_empty(),
+        "vault must support zero folders"
+    );
+    assert!(
+        after_delete.active_folder_id.is_empty(),
+        "active_folder_id must clear when zero folders remain"
+    );
+    assert_eq!(
+        after_delete.strings.empty_folders_title,
+        "هنوز پوشه‌ای وجود ندارد"
+    );
+
+    // Reopen from disk and confirm zero folders stay zero (no forced default folder recreation).
+    drop(engine);
+    let reopened = KenarNevisEngine::open(config_dir.to_string_lossy().into_owned(), None, false)
+        .expect("reopen zero-folder vault");
+    let restored = reopened.snapshot();
+    assert!(
+        restored.folders.is_empty(),
+        "zero-folder vault must remain empty across relaunch"
     );
 }

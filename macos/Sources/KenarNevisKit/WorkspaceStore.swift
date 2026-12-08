@@ -1,7 +1,14 @@
+import AppKit
 import Combine
 import Foundation
 import SwiftUI
 import KenarNevisCoreBindings
+
+/// Navigation screen state inside the floating `EdgeSidebar` (`docs/specs/edge-sidebar-shell.md` §3–5).
+public enum EdgeSidebarScreen: Equatable, Sendable {
+    case folderList
+    case folderView(folderId: String)
+}
 
 /// Observable SwiftUI facade around the authoritative Rust `KenarNevisEngine` (`CoreBridge`).
 @MainActor
@@ -10,6 +17,11 @@ public final class WorkspaceStore: ObservableObject {
 
     @Published public private(set) var snapshot: WorkspaceSnapshot
     @Published public var isSidebarVisible: Bool = false
+    @Published public var activeScreen: EdgeSidebarScreen = .folderList
+    @Published public var selectedFolderId: String?
+    @Published public var editingFolderId: String?
+    @Published public var folderRenameDraft: String = ""
+    @Published public var pendingDeleteFolderId: String?
     @Published public var focusedBlockId: String?
     @Published public var editorFocusRequestBlockId: String?
     @Published public var isSettingsPresented: Bool = false
@@ -20,6 +32,14 @@ public final class WorkspaceStore: ObservableObject {
 
     public var onChromeSettingsChanged: ((AppSettings) -> Void)?
     public var onTextInputFocusChanged: ((Bool) -> Void)?
+    public var trashFolderItem: (URL) throws -> URL? = { url in
+        var resultingURL: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+        return resultingURL as URL?
+    }
+    public var revealInFinderHandler: (URL) -> Void = { url in
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
 
     public init(
         configDir: String? = nil,
@@ -56,6 +76,193 @@ public final class WorkspaceStore: ObservableObject {
 
     public var uiLayoutDirection: LayoutDirection {
         snapshot.settings.uiLocale == .fa ? .rightToLeft : .leftToRight
+    }
+
+    public var isOnFolderList: Bool {
+        activeScreen == .folderList
+    }
+
+    public var currentFolder: FolderSummary? {
+        guard case let .folderView(folderId) = activeScreen else { return nil }
+        return snapshot.folders.first(where: { $0.id == folderId })
+    }
+
+    public var selectedFolder: FolderSummary? {
+        guard let selectedFolderId else { return nil }
+        return snapshot.folders.first(where: { $0.id == selectedFolderId })
+    }
+
+    public var canDeleteSelectedFolder: Bool {
+        selectedFolder != nil
+    }
+
+    public var visibleFolders: [FolderSummary] {
+        let query = snapshot.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isOnFolderList, !query.isEmpty else {
+            return snapshot.folders
+        }
+        return snapshot.folders.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    public func selectFolderRow(_ folderId: String?) {
+        selectedFolderId = folderId
+        if editingFolderId != folderId {
+            cancelFolderRename()
+        }
+    }
+
+    public func moveFolderSelection(delta: Int) {
+        let list = visibleFolders
+        guard !list.isEmpty else {
+            selectedFolderId = nil
+            return
+        }
+        guard let currentId = selectedFolderId,
+              let currentIdx = list.firstIndex(where: { $0.id == currentId })
+        else {
+            selectedFolderId = delta >= 0 ? list.first?.id : list.last?.id
+            return
+        }
+        let nextIdx = max(0, min(list.count - 1, currentIdx + delta))
+        selectFolderRow(list[nextIdx].id)
+    }
+
+    public func openFolder(_ folderId: String) {
+        cancelFolderRename()
+        pendingDeleteFolderId = nil
+        if isSearchVisible {
+            dismissSearch()
+        }
+        selectFolder(folderId)
+        selectedFolderId = folderId
+        activeScreen = .folderView(folderId: folderId)
+    }
+
+    public func navigateBackToFolderList() {
+        if isSearchVisible {
+            dismissSearch()
+        }
+        setTextInputFocus(false)
+        activeScreen = .folderList
+    }
+
+    @discardableResult
+    public func createFolderInInlineRenameMode() -> FolderSummary? {
+        let beforeIds = Set(snapshot.folders.map(\.id))
+        let defaultName = snapshot.strings.newFolderLabel
+        performMutation {
+            try engine.createFolder(name: defaultName)
+        }
+        guard lastErrorMessage == nil,
+              let created = snapshot.folders.first(where: { !beforeIds.contains($0.id) })
+                ?? snapshot.folders.first(where: { $0.id == snapshot.activeFolderId })
+        else {
+            return nil
+        }
+        selectedFolderId = created.id
+        editingFolderId = created.id
+        folderRenameDraft = created.name
+        setTextInputFocus(true)
+        return created
+    }
+
+    public func beginRenamingFolder(_ folderId: String) {
+        guard let folder = snapshot.folders.first(where: { $0.id == folderId }) else { return }
+        selectedFolderId = folderId
+        editingFolderId = folderId
+        folderRenameDraft = folder.name
+        setTextInputFocus(true)
+    }
+
+    @discardableResult
+    public func commitFolderRename() -> Bool {
+        guard let targetId = editingFolderId else { return false }
+        let trimmed = folderRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            cancelFolderRename()
+            return false
+        }
+        do {
+            snapshot = try engine.renameFolder(folderId: targetId, newName: trimmed)
+            lastErrorMessage = nil
+            editingFolderId = nil
+            folderRenameDraft = ""
+            setTextInputFocus(false)
+            return true
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func cancelFolderRename() {
+        let wasEditing = editingFolderId != nil
+        editingFolderId = nil
+        folderRenameDraft = ""
+        if wasEditing && !isSearchVisible && editorFocusRequestBlockId == nil {
+            setTextInputFocus(false)
+        }
+    }
+
+    public func requestDeleteFolder(_ folderId: String) {
+        guard let folder = snapshot.folders.first(where: { $0.id == folderId }) else { return }
+        if folder.blockCount > 0 {
+            pendingDeleteFolderId = folderId
+        } else {
+            confirmDeleteFolder(folderId)
+        }
+    }
+
+    public func confirmDeleteFolder(_ folderId: String) {
+        pendingDeleteFolderId = nil
+        guard let folder = snapshot.folders.first(where: { $0.id == folderId }) else { return }
+        let folderURL = URL(fileURLWithPath: folder.folderPath, isDirectory: true)
+        if FileManager.default.fileExists(atPath: folderURL.path) {
+            do {
+                _ = try trashFolderItem(folderURL)
+            } catch {
+                lastErrorMessage = error.localizedDescription
+                return
+            }
+        }
+        performMutation {
+            try engine.deleteFolder(folderId: folderId)
+        }
+        if selectedFolderId == folderId {
+            selectedFolderId = nil
+        }
+        if editingFolderId == folderId {
+            cancelFolderRename()
+        }
+        if activeScreen == .folderView(folderId: folderId) {
+            activeScreen = .folderList
+        }
+    }
+
+    public func toggleFolderPin(_ folderId: String) {
+        performMutation {
+            try engine.toggleFolderPin(folderId: folderId)
+        }
+    }
+
+    public func reorderFolder(_ folderId: String, toVisualIndex index: UInt32) {
+        performMutation {
+            try engine.reorderFolder(folderId: folderId, targetVisualIndex: index)
+        }
+    }
+
+    public func setFolderSortOrder(_ sortOrder: FolderSortOrder) {
+        performMutation {
+            try engine.setFolderSortOrder(sortOrder: sortOrder)
+        }
+    }
+
+    public func revealFolderInFinder(_ folderId: String) {
+        guard let folder = snapshot.folders.first(where: { $0.id == folderId }) else { return }
+        let url = URL(fileURLWithPath: folder.folderPath, isDirectory: true)
+        revealInFinderHandler(url)
     }
 
     public func reloadFromDisk() {

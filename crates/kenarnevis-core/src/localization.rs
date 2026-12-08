@@ -221,6 +221,18 @@ pub fn localized_strings(locale: UiLocale) -> LocalizedStrings {
             menu_pin_sidebar: "سنجاق کنارنویس".into(),
             menu_new_block: "یادداشت جدید".into(),
             menu_quit: "خروج از کنارنویس".into(),
+            empty_folders_title: "هنوز پوشه‌ای وجود ندارد".into(),
+            back_label: "بازگشت".into(),
+            reveal_in_finder_label: "نمایش در فایندر".into(),
+            sort_by_label: "مرتب‌سازی بر اساس".into(),
+            sort_manual_label: "دستی".into(),
+            sort_name_label: "نام".into(),
+            sort_modified_label: "تاریخ ویرایش".into(),
+            delete_folder_confirm_title: "انتقال پوشه به سطل زباله؟".into(),
+            delete_folder_confirm_message:
+                "این پوشه و یادداشت‌های داخل آن به سطل زباله مک منتقل می‌شوند.".into(),
+            move_to_trash_label: "انتقال به سطل زباله".into(),
+            cancel_label: "انصراف".into(),
         },
         UiLocale::En => LocalizedStrings {
             app_name: "KenarNevis".into(),
@@ -267,6 +279,18 @@ pub fn localized_strings(locale: UiLocale) -> LocalizedStrings {
             menu_pin_sidebar: "Pin KenarNevis".into(),
             menu_new_block: "New Note Block".into(),
             menu_quit: "Quit KenarNevis".into(),
+            empty_folders_title: "No folders yet".into(),
+            back_label: "Back".into(),
+            reveal_in_finder_label: "Reveal in Finder".into(),
+            sort_by_label: "Sort by".into(),
+            sort_manual_label: "Manual".into(),
+            sort_name_label: "Name".into(),
+            sort_modified_label: "Modified".into(),
+            delete_folder_confirm_title: "Move Folder to Trash?".into(),
+            delete_folder_confirm_message:
+                "This folder and its notes will be moved to the macOS Trash.".into(),
+            move_to_trash_label: "Move to Trash".into(),
+            cancel_label: "Cancel".into(),
         },
     }
 }

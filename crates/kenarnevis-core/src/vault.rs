@@ -6,7 +6,7 @@ use crate::markdown::{
 };
 use crate::models::{
     APP_SETTINGS_SCHEMA_VERSION, AccentTint, AppSettings, BlockEditMode, BlockFontOverride,
-    BlockSize, CoreError, FolderSummary, GridSlot, NoteBlock, UiLocale,
+    BlockSize, CoreError, FolderSortOrder, FolderSummary, GridSlot, NoteBlock, UiLocale,
     VAULT_LAYOUT_SCHEMA_VERSION, WorkspaceSnapshot,
 };
 use chrono::Utc;
@@ -26,6 +26,10 @@ struct PersistedFolder {
     dir_name: String,
     display_name: String,
     order_index: u32,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    modified_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +52,8 @@ struct PersistedBlockMeta {
 struct VaultLayout {
     schema_version: u32,
     active_folder_id: String,
+    #[serde(default)]
+    folder_sort_order: FolderSortOrder,
     folders: Vec<PersistedFolder>,
     blocks: Vec<PersistedBlockMeta>,
 }
@@ -57,6 +63,7 @@ impl Default for VaultLayout {
         Self {
             schema_version: VAULT_LAYOUT_SCHEMA_VERSION,
             active_folder_id: String::new(),
+            folder_sort_order: FolderSortOrder::Manual,
             folders: Vec::new(),
             blocks: Vec::new(),
         }
@@ -101,7 +108,7 @@ impl WorkspaceState {
             search_query: String::new(),
         };
 
-        state.reconcile_with_disk()?;
+        state.reconcile_with_disk(is_brand_new_vault)?;
 
         if is_brand_new_vault && seed_if_empty && state.layout.blocks.is_empty() {
             state.seed_welcome_blocks()?;
@@ -110,9 +117,51 @@ impl WorkspaceState {
         Ok(state)
     }
 
+    fn effective_folder_modified_ms(&self, folder: &PersistedFolder) -> i64 {
+        self.layout
+            .blocks
+            .iter()
+            .filter(|b| b.folder_id == folder.id)
+            .map(|b| b.updated_at_ms)
+            .max()
+            .map_or(folder.modified_at_ms, |max_block| {
+                max_block.max(folder.modified_at_ms)
+            })
+    }
+
+    fn sorted_folders(&self) -> Vec<PersistedFolder> {
+        let mut sorted = self.layout.folders.clone();
+        let sort_order = self.layout.folder_sort_order;
+        let mod_times: HashMap<String, i64> = sorted
+            .iter()
+            .map(|f| (f.id.clone(), self.effective_folder_modified_ms(f)))
+            .collect();
+
+        sorted.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| match sort_order {
+                    FolderSortOrder::Manual => a.order_index.cmp(&b.order_index),
+                    FolderSortOrder::Name => a
+                        .display_name
+                        .to_lowercase()
+                        .cmp(&b.display_name.to_lowercase())
+                        .then_with(|| a.order_index.cmp(&b.order_index)),
+                    FolderSortOrder::Modified => {
+                        let a_mod = mod_times.get(&a.id).copied().unwrap_or(0);
+                        let b_mod = mod_times.get(&b.id).copied().unwrap_or(0);
+                        b_mod
+                            .cmp(&a_mod)
+                            .then_with(|| a.order_index.cmp(&b.order_index))
+                    }
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        sorted
+    }
+
     pub fn snapshot(&self) -> WorkspaceSnapshot {
-        let mut sorted_folders = self.layout.folders.clone();
-        sorted_folders.sort_by_key(|f| f.order_index);
+        let sorted_folders = self.sorted_folders();
 
         let folders: Vec<FolderSummary> = sorted_folders
             .iter()
@@ -123,11 +172,20 @@ impl WorkspaceState {
                     .iter()
                     .filter(|b| b.folder_id == f.id)
                     .count() as u32;
+                let modified_at_ms = self.effective_folder_modified_ms(f);
+                let folder_path = self
+                    .vault_root
+                    .join(&f.dir_name)
+                    .to_string_lossy()
+                    .into_owned();
                 FolderSummary {
                     id: f.id.clone(),
                     name: f.display_name.clone(),
                     order_index: f.order_index,
                     block_count: count,
+                    pinned: f.pinned,
+                    modified_at_ms,
+                    folder_path,
                 }
             })
             .collect();
@@ -177,6 +235,7 @@ impl WorkspaceState {
         WorkspaceSnapshot {
             settings: self.settings.clone(),
             folders,
+            folder_sort_order: self.layout.folder_sort_order,
             active_folder_id: self.layout.active_folder_id.clone(),
             search_query: self.search_query.clone(),
             blocks,
@@ -186,7 +245,7 @@ impl WorkspaceState {
     }
 
     pub fn reload_from_disk(&mut self) -> Result<WorkspaceSnapshot, CoreError> {
-        self.reconcile_with_disk()?;
+        self.reconcile_with_disk(false)?;
         Ok(self.snapshot())
     }
 
@@ -208,13 +267,14 @@ impl WorkspaceState {
 
     pub fn create_folder(&mut self, name: &str) -> Result<WorkspaceSnapshot, CoreError> {
         let trimmed = name.trim();
-        let dir_name = sanitize_name_for_fs(trimmed)?;
+        let dir_name = validate_folder_name_for_fs(trimmed)?;
         let unique_dir = self.unique_folder_dir_name(&dir_name);
 
         let folder_path = self.confined_vault_subpath(&unique_dir)?;
         ensure_dir(&folder_path)?;
 
         let id = Uuid::new_v4().to_string();
+        let now_ms = Utc::now().timestamp_millis();
         let next_order = self
             .layout
             .folders
@@ -228,6 +288,8 @@ impl WorkspaceState {
             dir_name: unique_dir,
             display_name: trimmed.to_string(),
             order_index: next_order,
+            pinned: false,
+            modified_at_ms: now_ms,
         });
         self.layout.active_folder_id = id;
         self.save_layout()?;
@@ -240,7 +302,7 @@ impl WorkspaceState {
         new_name: &str,
     ) -> Result<WorkspaceSnapshot, CoreError> {
         let trimmed = new_name.trim();
-        let desired_dir = sanitize_name_for_fs(trimmed)?;
+        let desired_dir = validate_folder_name_for_fs(trimmed)?;
 
         let idx = self
             .layout
@@ -266,17 +328,12 @@ impl WorkspaceState {
             self.layout.folders[idx].dir_name = unique_dir;
         }
         self.layout.folders[idx].display_name = trimmed.to_string();
+        self.layout.folders[idx].modified_at_ms = Utc::now().timestamp_millis();
         self.save_layout()?;
         Ok(self.snapshot())
     }
 
     pub fn delete_folder(&mut self, folder_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
-        if self.layout.folders.len() <= 1 {
-            return Err(CoreError::InvalidInput {
-                message: "cannot delete the last remaining folder".into(),
-            });
-        }
-
         let idx = self
             .layout
             .folders
@@ -289,9 +346,7 @@ impl WorkspaceState {
         let removed = self.layout.folders.remove(idx);
         let dir_path = self.confined_vault_subpath(&removed.dir_name)?;
         if dir_path.exists() {
-            fs::remove_dir_all(&dir_path).map_err(|e| CoreError::Storage {
-                message: format!("delete folder directory: {e}"),
-            })?;
+            move_dir_to_trash(&dir_path)?;
         }
 
         let removed_block_ids: Vec<String> = self
@@ -306,12 +361,77 @@ impl WorkspaceState {
         }
         self.layout.blocks.retain(|b| b.folder_id != folder_id);
 
-        if self.layout.active_folder_id == folder_id
-            && let Some(first) = self.layout.folders.iter().min_by_key(|f| f.order_index)
-        {
-            self.layout.active_folder_id = first.id.clone();
+        if self.layout.active_folder_id == folder_id {
+            self.layout.active_folder_id = self
+                .sorted_folders()
+                .first()
+                .map(|f| f.id.clone())
+                .unwrap_or_default();
         }
 
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn toggle_folder_pin(&mut self, folder_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        let folder = self
+            .layout
+            .folders
+            .iter_mut()
+            .find(|f| f.id == folder_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("folder '{folder_id}' not found"),
+            })?;
+        folder.pinned = !folder.pinned;
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn reorder_folder(
+        &mut self,
+        folder_id: &str,
+        target_visual_index: u32,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let mut ordered = self.sorted_folders();
+        let from_idx = ordered
+            .iter()
+            .position(|f| f.id == folder_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("folder '{folder_id}' not found"),
+            })?;
+
+        let moved = ordered.remove(from_idx);
+        let pinned_count = ordered.iter().filter(|f| f.pinned).count();
+        let clamped_target = if moved.pinned {
+            (target_visual_index as usize).min(pinned_count)
+        } else {
+            (target_visual_index as usize)
+                .max(pinned_count)
+                .min(ordered.len())
+        };
+        ordered.insert(clamped_target, moved);
+
+        let updated_orders: HashMap<String, u32> = ordered
+            .into_iter()
+            .enumerate()
+            .map(|(idx, f)| (f.id, idx as u32))
+            .collect();
+
+        for folder in &mut self.layout.folders {
+            if let Some(&new_order) = updated_orders.get(&folder.id) {
+                folder.order_index = new_order;
+            }
+        }
+        self.layout.folder_sort_order = FolderSortOrder::Manual;
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_folder_sort_order(
+        &mut self,
+        sort_order: FolderSortOrder,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.layout.folder_sort_order = sort_order;
         self.save_layout()?;
         Ok(self.snapshot())
     }
@@ -639,10 +759,12 @@ impl WorkspaceState {
         let vault_changed = new_vault_root != self.vault_root;
         if vault_changed {
             ensure_dir(&new_vault_root)?;
+            let is_brand_new =
+                !layout_path(&new_vault_root).exists() && !vault_has_any_md(&new_vault_root);
             self.vault_root = new_vault_root;
             self.layout = load_or_default_layout(&self.vault_root)?;
             self.block_contents.clear();
-            self.reconcile_with_disk()?;
+            self.reconcile_with_disk(is_brand_new)?;
         }
 
         self.settings = new_settings;
@@ -712,7 +834,7 @@ impl WorkspaceState {
         }
     }
 
-    fn reconcile_with_disk(&mut self) -> Result<(), CoreError> {
+    fn reconcile_with_disk(&mut self, create_default_if_empty: bool) -> Result<(), CoreError> {
         ensure_dir(&self.vault_root)?;
         ensure_dir(&self.vault_root.join(METADATA_DIR_NAME))?;
 
@@ -736,7 +858,7 @@ impl WorkspaceState {
         }
         disk_dirs.sort();
 
-        if self.layout.folders.is_empty() && disk_dirs.is_empty() {
+        if create_default_if_empty && self.layout.folders.is_empty() && disk_dirs.is_empty() {
             let default_name = match self.settings.ui_locale {
                 UiLocale::Fa => "یادداشت‌ها",
                 UiLocale::En => "Notes",
@@ -750,6 +872,7 @@ impl WorkspaceState {
             .folders
             .retain(|f| disk_dir_set.contains(f.dir_name.as_str()));
 
+        let now_ms = Utc::now().timestamp_millis();
         for dir_name in &disk_dirs {
             if !self.layout.folders.iter().any(|f| &f.dir_name == dir_name) {
                 let next_order = self
@@ -764,27 +887,20 @@ impl WorkspaceState {
                     dir_name: dir_name.clone(),
                     display_name: dir_name.clone(),
                     order_index: next_order,
+                    pinned: false,
+                    modified_at_ms: now_ms,
                 });
             }
         }
 
         if self.layout.folders.is_empty() {
-            let fallback = "Notes";
-            ensure_dir(&self.vault_root.join(fallback))?;
-            self.layout.folders.push(PersistedFolder {
-                id: Uuid::new_v4().to_string(),
-                dir_name: fallback.into(),
-                display_name: fallback.into(),
-                order_index: 0,
-            });
-        }
-
-        if !self
+            self.layout.active_folder_id.clear();
+        } else if !self
             .layout
             .folders
             .iter()
             .any(|f| f.id == self.layout.active_folder_id)
-            && let Some(first) = self.layout.folders.iter().min_by_key(|f| f.order_index)
+            && let Some(first) = self.sorted_folders().first()
         {
             self.layout.active_folder_id = first.id.clone();
         }
@@ -1108,6 +1224,51 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), CoreError> {
         });
     }
     Ok(())
+}
+
+fn validate_folder_name_for_fs(input: &str) -> Result<String, CoreError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput {
+            message: "folder name must not be empty".into(),
+        });
+    }
+    if trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed.starts_with('.')
+    {
+        return Err(CoreError::InvalidInput {
+            message: "folder name cannot contain '/', '\\', '..', or start with '.'".into(),
+        });
+    }
+    sanitize_name_for_fs(trimmed)
+}
+
+fn move_dir_to_trash(dir_path: &Path) -> Result<(), CoreError> {
+    let home = std::env::var("HOME").map_err(|_| CoreError::Storage {
+        message: "HOME is unset; cannot locate macOS Trash".into(),
+    })?;
+    let trash_dir = PathBuf::from(home).join(".Trash");
+    ensure_dir(&trash_dir)?;
+
+    let base_name = dir_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Folder");
+    let mut target = trash_dir.join(base_name);
+    let mut suffix = 2u32;
+    while target.exists() {
+        target = trash_dir.join(format!("{base_name} {suffix}"));
+        suffix += 1;
+    }
+
+    fs::rename(dir_path, &target).map_err(|e| CoreError::Storage {
+        message: format!("move folder to macOS Trash: {e}"),
+    })
 }
 
 fn sanitize_name_for_fs(input: &str) -> Result<String, CoreError> {

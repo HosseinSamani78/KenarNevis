@@ -223,12 +223,24 @@ impl AppSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderSortOrder {
+    #[default]
+    Manual,
+    Name,
+    Modified,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct FolderSummary {
     pub id: String,
     pub name: String,
     pub order_index: u32,
     pub block_count: u32,
+    pub pinned: bool,
+    pub modified_at_ms: i64,
+    pub folder_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -297,12 +309,24 @@ pub struct LocalizedStrings {
     pub menu_pin_sidebar: String,
     pub menu_new_block: String,
     pub menu_quit: String,
+    pub empty_folders_title: String,
+    pub back_label: String,
+    pub reveal_in_finder_label: String,
+    pub sort_by_label: String,
+    pub sort_manual_label: String,
+    pub sort_name_label: String,
+    pub sort_modified_label: String,
+    pub delete_folder_confirm_title: String,
+    pub delete_folder_confirm_message: String,
+    pub move_to_trash_label: String,
+    pub cancel_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct WorkspaceSnapshot {
     pub settings: AppSettings,
     pub folders: Vec<FolderSummary>,
+    pub folder_sort_order: FolderSortOrder,
     pub active_folder_id: String,
     pub search_query: String,
     pub blocks: Vec<NoteBlock>,

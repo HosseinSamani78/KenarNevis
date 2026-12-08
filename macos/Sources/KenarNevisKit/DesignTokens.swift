@@ -9,6 +9,11 @@ public enum KenarChromeMetrics {
     public static let cardGap: CGFloat = 10
     public static let headerHeight: CGFloat = 52
     public static let bodyCardCornerRadius: CGFloat = 20
+    public static let bodyCardInnerInset: CGFloat = 12
+    public static let folderRowHeight: CGFloat = 32
+    public static let folderRowCornerRadius: CGFloat = 8
+    public static let bottomToolbarHeight: CGFloat = 44
+    public static let bottomToolbarInset: CGFloat = 8
     public static let noteCardCornerRadius: CGFloat = 16
     public static let headerButtonDiameter: CGFloat = 32
     public static let toolbarButtonDiameter: CGFloat = 30
@@ -236,6 +241,7 @@ private struct SemanticFallbackSurface<S: InsettableShape>: View {
     let role: KenarSurfaceStyle.SurfaceRole
     let shadowRadius: CGFloat
     let shadowY: CGFloat
+    var shadowOpacityOverride: Double? = nil
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -255,7 +261,7 @@ private struct SemanticFallbackSurface<S: InsettableShape>: View {
                 )
             }
             .shadow(
-                color: Color(nsColor: .shadowColor).opacity(resolved.shadowOpacity),
+                color: Color(nsColor: .shadowColor).opacity(shadowOpacityOverride ?? resolved.shadowOpacity),
                 radius: shadowRadius,
                 x: 0,
                 y: shadowY
@@ -269,11 +275,18 @@ public struct KenarChromeSurfaceModifier<S: InsettableShape>: ViewModifier {
     public let shape: S
     public let shadowRadius: CGFloat
     public let shadowY: CGFloat
+    public let shadowOpacity: Double?
 
-    public init(shape: S, shadowRadius: CGFloat = 8, shadowY: CGFloat = 3) {
+    public init(
+        shape: S,
+        shadowRadius: CGFloat = 8,
+        shadowY: CGFloat = 3,
+        shadowOpacity: Double? = nil
+    ) {
         self.shape = shape
         self.shadowRadius = shadowRadius
         self.shadowY = shadowY
+        self.shadowOpacity = shadowOpacity
     }
 
     public func body(content: Content) -> some View {
@@ -287,7 +300,8 @@ public struct KenarChromeSurfaceModifier<S: InsettableShape>: ViewModifier {
                         shape: shape,
                         role: .chromeCard,
                         shadowRadius: shadowRadius,
-                        shadowY: shadowY
+                        shadowY: shadowY,
+                        shadowOpacityOverride: shadowOpacity
                     )
                 }
         }
@@ -429,6 +443,8 @@ public struct KenarCircularGlassButton: View {
     public let isActive: Bool
     public let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
+
     public init(
         systemImage: String,
         accessibilityLabel: String,
@@ -451,11 +467,54 @@ public struct KenarCircularGlassButton: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: symbolSize, weight: .semibold))
-                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                .foregroundStyle(isEnabled ? (isActive ? Color.accentColor : Color.primary) : Color.secondary)
                 .frame(width: diameter, height: diameter)
-                .modifier(CircularGlassButtonSurfaceModifier(isActive: isActive))
+                .modifier(CircularGlassButtonSurfaceModifier(isActive: isActive && isEnabled))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .help(helpText)
+    }
+}
+
+/// Circular glass menu trigger matching `KenarCircularGlassButton` metrics (`≥28pt` hit target).
+public struct KenarCircularGlassMenu<MenuContent: View>: View {
+    public let systemImage: String
+    public let accessibilityLabel: String
+    public let helpText: String
+    public let diameter: CGFloat
+    public let symbolSize: CGFloat
+    @ViewBuilder private let menuContent: () -> MenuContent
+
+    public init(
+        systemImage: String,
+        accessibilityLabel: String,
+        helpText: String? = nil,
+        diameter: CGFloat = KenarChromeMetrics.toolbarButtonDiameter,
+        symbolSize: CGFloat = 13,
+        @ViewBuilder content: @escaping () -> MenuContent
+    ) {
+        self.systemImage = systemImage
+        self.accessibilityLabel = accessibilityLabel
+        self.helpText = helpText ?? accessibilityLabel
+        self.diameter = max(KenarChromeMetrics.minimumHitTarget, diameter)
+        self.symbolSize = symbolSize
+        self.menuContent = content
+    }
+
+    public var body: some View {
+        Menu {
+            menuContent()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: symbolSize, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: diameter, height: diameter)
+                .modifier(CircularGlassButtonSurfaceModifier(isActive: false))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .accessibilityLabel(accessibilityLabel)
         .help(helpText)
     }
@@ -465,9 +524,17 @@ public extension View {
     func kenarChromeSurface<S: InsettableShape>(
         in shape: S,
         shadowRadius: CGFloat = 8,
-        shadowY: CGFloat = 3
+        shadowY: CGFloat = 3,
+        shadowOpacity: Double? = nil
     ) -> some View {
-        modifier(KenarChromeSurfaceModifier(shape: shape, shadowRadius: shadowRadius, shadowY: shadowY))
+        modifier(
+            KenarChromeSurfaceModifier(
+                shape: shape,
+                shadowRadius: shadowRadius,
+                shadowY: shadowY,
+                shadowOpacity: shadowOpacity
+            )
+        )
     }
 
     func kenarContentCardSurface(

@@ -434,46 +434,12 @@ public final class EdgePanelController: NSObject {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.store.isSidebarVisible else { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-
-            if flags == .command {
-                switch event.charactersIgnoringModifiers?.lowercased() {
-                case "n":
-                    if let createdId = self.store.createBlock() {
-                        self.store.requestEditorFocus(for: createdId)
-                    }
-                    return nil
-                case "e":
-                    self.store.toggleFocusedBlockEditMode()
-                    return nil
-                case "f":
-                    self.store.presentSearch()
-                    return nil
-                case ",":
-                    self.store.isSettingsPresented.toggle()
-                    return nil
-                default:
-                    break
-                }
-            }
-
-            if event.keyCode == 53 { // Escape
-                if self.store.isSettingsPresented {
-                    self.store.isSettingsPresented = false
-                    return nil
-                }
-                if self.store.isSearchVisible {
-                    self.store.dismissSearch()
-                    self.endTextInputFocus()
-                    return nil
-                }
-                if self.panel.isKeyWindow {
-                    self.endTextInputFocus()
-                    return nil
-                }
-                if !self.store.snapshot.settings.keepSidebarOpen {
-                    self.hideSidebar()
-                    return nil
-                }
+            if self.handleKeyDown(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifiers: flags
+            ) {
+                return nil
             }
             return event
         }
@@ -488,6 +454,116 @@ public final class EdgePanelController: NSObject {
                 self.applyUpdatedChromeSettings(self.store.snapshot.settings)
             }
         }
+    }
+
+    public enum KeyCode {
+        public static let returnKey: UInt16 = 36
+        public static let deleteKey: UInt16 = 51
+        public static let escapeKey: UInt16 = 53
+        public static let enterKey: UInt16 = 76
+        public static let downArrow: UInt16 = 125
+        public static let upArrow: UInt16 = 126
+    }
+
+    @discardableResult
+    public func handleKeyDown(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifiers: NSEvent.ModifierFlags
+    ) -> Bool {
+        if modifiers == .command {
+            if keyCode == KeyCode.deleteKey {
+                if store.isOnFolderList,
+                   store.editingFolderId == nil,
+                   !panel.isKeyWindow,
+                   let selectedId = store.selectedFolderId
+                {
+                    store.requestDeleteFolder(selectedId)
+                    return true
+                }
+                return false
+            }
+
+            switch charactersIgnoringModifiers?.lowercased() {
+            case "n":
+                if store.isOnFolderList {
+                    _ = store.createFolderInInlineRenameMode()
+                } else if let createdId = store.createBlock() {
+                    store.requestEditorFocus(for: createdId)
+                }
+                return true
+            case "e":
+                if !store.isOnFolderList {
+                    store.toggleFocusedBlockEditMode()
+                    return true
+                }
+            case "f":
+                store.presentSearch()
+                return true
+            case "[":
+                if !store.isOnFolderList {
+                    store.navigateBackToFolderList()
+                    return true
+                }
+            case ",":
+                store.isSettingsPresented.toggle()
+                return true
+            default:
+                break
+            }
+        }
+
+        if modifiers.isEmpty && store.isOnFolderList && store.editingFolderId == nil && !panel.isKeyWindow {
+            switch keyCode {
+            case KeyCode.upArrow:
+                store.moveFolderSelection(delta: -1)
+                return true
+            case KeyCode.downArrow:
+                store.moveFolderSelection(delta: 1)
+                return true
+            case KeyCode.returnKey, KeyCode.enterKey:
+                if let selectedId = store.selectedFolderId {
+                    store.openFolder(selectedId)
+                    return true
+                }
+            default:
+                break
+            }
+        }
+
+        if keyCode == KeyCode.escapeKey {
+            if store.editingFolderId != nil {
+                store.cancelFolderRename()
+                endTextInputFocus()
+                return true
+            }
+            if store.pendingDeleteFolderId != nil {
+                store.pendingDeleteFolderId = nil
+                return true
+            }
+            if store.isSettingsPresented {
+                store.isSettingsPresented = false
+                return true
+            }
+            if store.isSearchVisible {
+                store.dismissSearch()
+                endTextInputFocus()
+                return true
+            }
+            if panel.isKeyWindow {
+                endTextInputFocus()
+                return true
+            }
+            if !store.isOnFolderList {
+                store.navigateBackToFolderList()
+                return true
+            }
+            if !store.snapshot.settings.keepSidebarOpen {
+                hideSidebar()
+                return true
+            }
+        }
+        return false
     }
 
     private static func activeScreen() -> NSScreen? {

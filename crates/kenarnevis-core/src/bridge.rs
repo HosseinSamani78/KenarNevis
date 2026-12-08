@@ -1,8 +1,8 @@
 use crate::localization::apply_numeral_kind;
 use crate::markdown::{detect_first_strong_direction, strip_markdown_to_plain_text};
 use crate::models::{
-    AccentTint, AppSettings, BlockEditMode, BlockFontOverride, BlockSize, CoreError, NumeralKind,
-    WorkspaceSnapshot, WritingDirection,
+    AccentTint, AppSettings, BlockEditMode, BlockFontOverride, BlockSize, CoreError,
+    FolderSortOrder, NumeralKind, WorkspaceSnapshot, WritingDirection,
 };
 use crate::vault::WorkspaceState;
 use std::path::PathBuf;
@@ -101,6 +101,34 @@ impl KenarNevisEngine {
             .write()
             .expect("KenarNevisEngine lock poisoned")
             .delete_folder(&folder_id)
+    }
+
+    pub fn toggle_folder_pin(&self, folder_id: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .toggle_folder_pin(&folder_id)
+    }
+
+    pub fn reorder_folder(
+        &self,
+        folder_id: String,
+        target_visual_index: u32,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .reorder_folder(&folder_id, target_visual_index)
+    }
+
+    pub fn set_folder_sort_order(
+        &self,
+        sort_order: FolderSortOrder,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .set_folder_sort_order(sort_order)
     }
 
     pub fn create_block(
