@@ -56,10 +56,19 @@ public final class EdgePanelController: NSObject {
     private let sidebarPanel: EdgeSidebarPanel
     private let store: WorkspaceStore
     private let openBar: OpenBarController
+    private let innerEdgeResizeView: InnerEdgeResizeView
+    private var innerEdgePinConstraint: NSLayoutConstraint?
     private var globalMouseMonitor: Any?
+    private var globalHoverMonitor: Any?
+    private var localHoverMonitor: Any?
     private var localKeyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var hideGeneration: UInt64 = 0
+
+    private var activeResizeStartWidth: CGFloat?
+    private var activeResizeScreen: NSScreen?
+    private var hoverRevealMachine = EdgeHoverRevealStateMachine()
+    private var hoverDwellTimer: Timer?
 
     private var activeSpring: EdgePanelSpringState?
     private var springTargetFrame: NSRect = .zero
@@ -68,12 +77,15 @@ public final class EdgePanelController: NSObject {
     private var pendingHideGeneration: UInt64?
 
     public private(set) var lastTransitionStyle: KenarMotion.PanelTransitionStyle?
+    public var isOpenBarVisible: Bool { openBar.isVisible }
+    public var openBarAccessibilityLabel: String { openBar.accessibilityLabel }
+    public var openBarCapsuleFrame: NSRect { openBar.capsuleFrame }
 
     public init<Content: View>(store: WorkspaceStore, @ViewBuilder content: () -> Content) {
         self.store = store
 
         let p = EdgeSidebarPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 392, height: 740),
+            contentRect: NSRect(x: 0, y: 0, width: KenarChromeMetrics.defaultSidebarWidth, height: 740),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -99,21 +111,63 @@ public final class EdgePanelController: NSObject {
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.layer?.masksToBounds = false
         rootContainer.addSubview(hosting)
+
+        let resizeHandle = InnerEdgeResizeView(frame: .zero)
+        resizeHandle.translatesAutoresizingMaskIntoConstraints = false
+        rootContainer.addSubview(resizeHandle)
+
         NSLayoutConstraint.activate([
             hosting.leadingAnchor.constraint(equalTo: rootContainer.leadingAnchor),
             hosting.trailingAnchor.constraint(equalTo: rootContainer.trailingAnchor),
             hosting.topAnchor.constraint(equalTo: rootContainer.topAnchor),
             hosting.bottomAnchor.constraint(equalTo: rootContainer.bottomAnchor),
+            resizeHandle.topAnchor.constraint(equalTo: rootContainer.topAnchor),
+            resizeHandle.bottomAnchor.constraint(equalTo: rootContainer.bottomAnchor),
+            resizeHandle.widthAnchor.constraint(equalToConstant: KenarChromeMetrics.innerEdgeResizeHitWidth),
         ])
 
         p.contentView = rootContainer
         self.sidebarPanel = p
         self.panel = p
-        self.openBar = OpenBarController(edgeSide: store.snapshot.settings.edgeSide)
+        self.innerEdgeResizeView = resizeHandle
+        self.openBar = OpenBarController(
+            edgeSide: store.snapshot.settings.edgeSide,
+            verticalOffsetFraction: CGFloat(store.snapshot.settings.openBarVerticalOffset),
+            accessibilityLabel: store.snapshot.strings.openBarAccessibilityLabel
+        )
 
         super.init()
 
-        self.openBar.onActivate = { [weak self] in
+        updateInnerEdgeResizeAnchor(for: store.snapshot.settings.edgeSide)
+
+        self.innerEdgeResizeView.onResizeBegan = { [weak self] in
+            self?.beginLiveWidthResize()
+        }
+        self.innerEdgeResizeView.onResizeChanged = { [weak self] deltaX in
+            self?.updateLiveWidthResize(horizontalDelta: deltaX)
+        }
+        self.innerEdgeResizeView.onResizeEnded = { [weak self] deltaX in
+            self?.endLiveWidthResize(horizontalDelta: deltaX)
+        }
+
+        self.openBar.onToggle = { [weak self] in
+            self?.toggleSidebar()
+        }
+        self.openBar.onVerticalDragEnded = { [weak self] fraction in
+            self?.store.updateSettings { settings in
+                settings.openBarVerticalOffset = Float(fraction)
+            }
+        }
+        self.openBar.onHorizontalResizeBegan = { [weak self] in
+            self?.beginLiveWidthResize()
+        }
+        self.openBar.onHorizontalResizeChanged = { [weak self] deltaX in
+            self?.updateLiveWidthResize(horizontalDelta: deltaX)
+        }
+        self.openBar.onHorizontalResizeEnded = { [weak self] deltaX in
+            self?.endLiveWidthResize(horizontalDelta: deltaX)
+        }
+        self.openBar.onFileDragReveal = { [weak self] in
             self?.showSidebar()
         }
         self.sidebarPanel.onResignKey = { [weak self] in
@@ -137,8 +191,15 @@ public final class EdgePanelController: NSObject {
 
     deinit {
         springDisplayLink?.invalidate()
+        hoverDwellTimer?.invalidate()
         if let globalMouseMonitor {
             NSEvent.removeMonitor(globalMouseMonitor)
+        }
+        if let globalHoverMonitor {
+            NSEvent.removeMonitor(globalHoverMonitor)
+        }
+        if let localHoverMonitor {
+            NSEvent.removeMonitor(localHoverMonitor)
         }
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
@@ -185,16 +246,21 @@ public final class EdgePanelController: NSObject {
         store.reloadFromDisk()
 
         let settings = store.snapshot.settings
+        let width = Self.resolvedSidebarWidth(
+            settings: settings,
+            displayId: Self.displayIdentifier(for: screen),
+            visibleFrame: screen.visibleFrame
+        )
         let openRect = Self.computeFrame(
             for: screen,
             side: settings.edgeSide,
-            width: CGFloat(settings.sidebarWidth),
+            width: width,
             open: true
         )
         let closedRect = Self.computeFrame(
             for: screen,
             side: settings.edgeSide,
-            width: CGFloat(settings.sidebarWidth),
+            width: width,
             open: false
         )
 
@@ -205,7 +271,6 @@ public final class EdgePanelController: NSObject {
 
         endTextInputFocus()
         store.isSidebarVisible = true
-        syncOpenBarVisibility()
 
         if reduceMotion {
             stopSpringAnimation()
@@ -214,6 +279,7 @@ public final class EdgePanelController: NSObject {
                 panel.alphaValue = 0.0
             }
             panel.orderFrontRegardless()
+            syncOpenBarVisibility()
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = KenarMotion.reduceMotionCrossfadeDuration
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -225,6 +291,7 @@ public final class EdgePanelController: NSObject {
                 panel.setFrame(closedRect, display: false)
             }
             panel.orderFrontRegardless()
+            syncOpenBarVisibility()
             startOrRetargetSpring(to: openRect, hideGenerationOnSettle: nil)
         }
     }
@@ -246,10 +313,15 @@ public final class EdgePanelController: NSObject {
         }
 
         let settings = store.snapshot.settings
+        let width = Self.resolvedSidebarWidth(
+            settings: settings,
+            displayId: Self.displayIdentifier(for: screen),
+            visibleFrame: screen.visibleFrame
+        )
         let closedRect = Self.computeFrame(
             for: screen,
             side: settings.edgeSide,
-            width: CGFloat(settings.sidebarWidth),
+            width: width,
             open: false
         )
 
@@ -279,13 +351,17 @@ public final class EdgePanelController: NSObject {
     }
 
     public func applyUpdatedChromeSettings(_ settings: AppSettings) {
-        openBar.reposition()
-        syncOpenBarVisibility()
+        updateInnerEdgeResizeAnchor(for: settings.edgeSide)
         if store.isSidebarVisible, let screen = panel.screen ?? Self.activeScreen() {
+            let width = Self.resolvedSidebarWidth(
+                settings: settings,
+                displayId: Self.displayIdentifier(for: screen),
+                visibleFrame: screen.visibleFrame
+            )
             let target = Self.computeFrame(
                 for: screen,
                 side: settings.edgeSide,
-                width: CGFloat(settings.sidebarWidth),
+                width: width,
                 open: true
             )
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -296,6 +372,141 @@ public final class EdgePanelController: NSObject {
                 startOrRetargetSpring(to: target, hideGenerationOnSettle: nil)
             }
         }
+        syncOpenBarVisibility()
+    }
+
+    public static func displayIdentifier(for screen: NSScreen) -> String {
+        if let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            return "display-\(number.uint32Value)"
+        }
+        return "display-main"
+    }
+
+    public static func clampedSidebarWidth(_ proposed: CGFloat, visibleFrame: NSRect) -> CGFloat {
+        let minWidth = KenarChromeMetrics.minSidebarWidth
+        let maxWidth = max(minWidth, floor(visibleFrame.width * KenarChromeMetrics.maxSidebarWidthFraction))
+        return min(max(proposed, minWidth), maxWidth)
+    }
+
+    public static func resolvedSidebarWidth(
+        settings: AppSettings,
+        displayId: String,
+        visibleFrame: NSRect
+    ) -> CGFloat {
+        let stored = settings.sidebarWidthsByDisplay[displayId].map(CGFloat.init)
+            ?? CGFloat(settings.sidebarWidth)
+        return clampedSidebarWidth(stored, visibleFrame: visibleFrame)
+    }
+
+    public static func resizedSidebarWidth(
+        startWidth: CGFloat,
+        horizontalDelta: CGFloat,
+        side: EdgeSide,
+        visibleFrame: NSRect
+    ) -> CGFloat {
+        let proposed: CGFloat = switch side {
+        case .right:
+            startWidth - horizontalDelta
+        case .left:
+            startWidth + horizontalDelta
+        }
+        return clampedSidebarWidth(proposed, visibleFrame: visibleFrame)
+    }
+
+    public func persistSidebarWidth(
+        _ width: CGFloat,
+        forDisplayId displayId: String,
+        visibleFrame: NSRect
+    ) {
+        let clamped = Self.clampedSidebarWidth(width, visibleFrame: visibleFrame)
+        store.updateSettings { settings in
+            settings.sidebarWidthsByDisplay[displayId] = Float(clamped)
+        }
+    }
+
+    private func updateInnerEdgeResizeAnchor(for side: EdgeSide) {
+        guard let container = panel.contentView else { return }
+        innerEdgePinConstraint?.isActive = false
+        // Physical screen-edge docking: right-anchored panel's inner edge is its physical left edge, and vice versa.
+        let pin: NSLayoutConstraint = switch side {
+        case .right:
+            innerEdgeResizeView.leftAnchor.constraint(equalTo: container.leftAnchor)
+        case .left:
+            innerEdgeResizeView.rightAnchor.constraint(equalTo: container.rightAnchor)
+        }
+        pin.isActive = true
+        innerEdgePinConstraint = pin
+    }
+
+    private func beginLiveWidthResize() {
+        guard let screen = (store.isSidebarVisible ? panel.screen : nil) ?? Self.activeScreen() else { return }
+        stopSpringAnimation()
+
+        let settings = store.snapshot.settings
+        let displayId = Self.displayIdentifier(for: screen)
+        let startWidth: CGFloat
+        if store.isSidebarVisible {
+            startWidth = panel.frame.width
+        } else {
+            startWidth = Self.resolvedSidebarWidth(
+                settings: settings,
+                displayId: displayId,
+                visibleFrame: screen.visibleFrame
+            )
+            store.isSidebarVisible = true
+            let frame = Self.computeFrame(
+                for: screen,
+                side: settings.edgeSide,
+                width: startWidth,
+                open: true
+            )
+            panel.alphaValue = 1.0
+            panel.setFrame(frame, display: true)
+            panel.orderFrontRegardless()
+            syncOpenBarVisibility()
+        }
+
+        activeResizeScreen = screen
+        activeResizeStartWidth = startWidth
+    }
+
+    private func applyResizedWidth(horizontalDelta: CGFloat) -> (screen: NSScreen, width: CGFloat, frame: NSRect)? {
+        guard let screen = activeResizeScreen ?? panel.screen ?? Self.activeScreen(),
+              let startWidth = activeResizeStartWidth
+        else { return nil }
+        let settings = store.snapshot.settings
+        let nextWidth = Self.resizedSidebarWidth(
+            startWidth: startWidth,
+            horizontalDelta: horizontalDelta,
+            side: settings.edgeSide,
+            visibleFrame: screen.visibleFrame
+        )
+        let nextFrame = Self.computeFrame(
+            for: screen,
+            side: settings.edgeSide,
+            width: nextWidth,
+            open: true
+        )
+        panel.setFrame(nextFrame, display: true)
+        return (screen, nextWidth, nextFrame)
+    }
+
+    private func updateLiveWidthResize(horizontalDelta: CGFloat) {
+        guard let result = applyResizedWidth(horizontalDelta: horizontalDelta) else { return }
+        syncOpenBarTracking(panelFrame: result.frame, isSidebarOpen: true)
+    }
+
+    private func endLiveWidthResize(horizontalDelta: CGFloat) {
+        defer {
+            activeResizeScreen = nil
+            activeResizeStartWidth = nil
+        }
+        guard let result = applyResizedWidth(horizontalDelta: horizontalDelta) else { return }
+        persistSidebarWidth(
+            result.width,
+            forDisplayId: Self.displayIdentifier(for: result.screen),
+            visibleFrame: result.screen.visibleFrame
+        )
     }
 
     public static func computeFrame(
@@ -381,6 +592,7 @@ public final class EdgePanelController: NSObject {
         var frame = springTargetFrame
         frame.origin.x = CGFloat(nextX)
         panel.setFrame(frame, display: true)
+        syncOpenBarTracking(panelFrame: frame, isSidebarOpen: true)
 
         if spring.isSettled {
             let settleHideGen = pendingHideGeneration
@@ -392,8 +604,8 @@ public final class EdgePanelController: NSObject {
                !store.isSidebarVisible
             {
                 panel.orderOut(nil)
-                syncOpenBarVisibility()
             }
+            syncOpenBarVisibility()
         }
     }
 
@@ -405,10 +617,33 @@ public final class EdgePanelController: NSObject {
         pendingHideGeneration = nil
     }
 
+    private func syncOpenBarTracking(panelFrame: NSRect, isSidebarOpen: Bool) {
+        let settings = store.snapshot.settings
+        guard settings.showOpenBar else { return }
+        openBar.reposition(
+            on: panel.screen ?? Self.activeScreen(),
+            panelFrame: isSidebarOpen ? panelFrame : nil,
+            isSidebarOpen: isSidebarOpen
+        )
+    }
+
     private func syncOpenBarVisibility() {
         let settings = store.snapshot.settings
-        let shouldShow = settings.showOpenBar && !store.isSidebarVisible
-        openBar.update(edgeSide: settings.edgeSide, visible: shouldShow)
+        openBar.accessibilityLabel = store.snapshot.strings.openBarAccessibilityLabel
+        let targetScreen = panel.screen ?? Self.activeScreen()
+        let trackedFrame: NSRect? = if store.isSidebarVisible {
+            panel.frame
+        } else {
+            nil
+        }
+        openBar.update(
+            edgeSide: settings.edgeSide,
+            verticalOffsetFraction: CGFloat(settings.openBarVerticalOffset),
+            panelFrame: trackedFrame,
+            isSidebarOpen: store.isSidebarVisible,
+            visible: settings.showOpenBar,
+            targetScreen: targetScreen
+        )
     }
 
     private func installMonitors() {
@@ -440,6 +675,25 @@ public final class EdgePanelController: NSObject {
                 modifiers: flags
             ) {
                 return nil
+            }
+            return event
+        }
+
+        globalHoverMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged]
+        ) { [weak self] event in
+            let isDragEvent = event.type == .leftMouseDragged
+            Task { @MainActor in
+                self?.processLivePointerEvent(isDragEvent: isDragEvent)
+            }
+        }
+
+        localHoverMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged]
+        ) { [weak self] event in
+            let isDragEvent = event.type == .leftMouseDragged
+            Task { @MainActor in
+                self?.processLivePointerEvent(isDragEvent: isDragEvent)
             }
             return event
         }
@@ -566,10 +820,243 @@ public final class EdgePanelController: NSObject {
         return false
     }
 
+    private func processLivePointerEvent(isDragEvent: Bool) {
+        guard !store.isSidebarVisible, let screen = Self.activeScreen() else {
+            cancelHoverDwellTimer()
+            hoverRevealMachine.reset()
+            return
+        }
+        let isFileDrag = isDragEvent && Self.dragPasteboardContainsFileURLs()
+        _ = handlePointerActivity(
+            mouseLocation: NSEvent.mouseLocation,
+            screenFrame: screen.frame,
+            isFileDragActive: isFileDrag,
+            now: ProcessInfo.processInfo.systemUptime
+        )
+    }
+
+    /// Evaluates edge-hover dwell (`≥300ms`) and Finder file-drag edge approach to reveal the collapsed panel
+    /// without activating or stealing focus from the frontmost app.
+    @discardableResult
+    public func handlePointerActivity(
+        mouseLocation: NSPoint,
+        screenFrame: NSRect,
+        isFileDragActive: Bool,
+        now: TimeInterval,
+        reduceMotionOverride: Bool? = nil
+    ) -> EdgeRevealAction {
+        let settings = store.snapshot.settings
+        let action = hoverRevealMachine.evaluate(
+            mouseLocation: mouseLocation,
+            screenFrame: screenFrame,
+            edgeSide: settings.edgeSide,
+            isSidebarVisible: store.isSidebarVisible,
+            isHoverRevealEnabled: settings.edgeHoverReveal,
+            isFileDragActive: isFileDragActive,
+            now: now
+        )
+
+        switch action {
+        case .none:
+            cancelHoverDwellTimer()
+        case .wait(let remaining):
+            scheduleHoverDwellTimer(after: remaining)
+        case .reveal:
+            cancelHoverDwellTimer()
+            showSidebar(reduceMotionOverride: reduceMotionOverride)
+        }
+        return action
+    }
+
+    private func scheduleHoverDwellTimer(after delay: TimeInterval) {
+        guard hoverDwellTimer == nil else { return }
+        let clampedDelay = max(0.01, delay)
+        let timer = Timer(timeInterval: clampedDelay, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.hoverDwellTimer = nil
+                guard !self.store.isSidebarVisible, let screen = Self.activeScreen() else {
+                    self.hoverRevealMachine.reset()
+                    return
+                }
+                _ = self.handlePointerActivity(
+                    mouseLocation: NSEvent.mouseLocation,
+                    screenFrame: screen.frame,
+                    isFileDragActive: false,
+                    now: ProcessInfo.processInfo.systemUptime
+                )
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hoverDwellTimer = timer
+    }
+
+    private func cancelHoverDwellTimer() {
+        hoverDwellTimer?.invalidate()
+        hoverDwellTimer = nil
+    }
+
+    private static func dragPasteboardContainsFileURLs() -> Bool {
+        let dragPasteboard = NSPasteboard(name: .drag)
+        return dragPasteboard.canReadObject(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        )
+    }
+
     private static func activeScreen() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
         return NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
+    }
+}
+
+/// Outcome of evaluating pointer position for edge-hover or file-drag reveal.
+public enum EdgeRevealAction: Equatable, Sendable {
+    case none
+    case wait(remaining: TimeInterval)
+    case reveal
+}
+
+/// Pure, deterministic state machine for screen-edge hover dwell (`≥300ms`, D3) and Finder file-drag reveal.
+public struct EdgeHoverRevealStateMachine: Equatable, Sendable {
+    public let dwellThreshold: TimeInterval
+    public let edgeTriggerBand: CGFloat
+    public let fileDragApproachBand: CGFloat
+    public private(set) var dwellStartTime: TimeInterval?
+
+    public init(
+        dwellThreshold: TimeInterval = KenarChromeMetrics.edgeHoverDwellSeconds,
+        edgeTriggerBand: CGFloat = KenarChromeMetrics.edgeHoverTriggerBand,
+        fileDragApproachBand: CGFloat = KenarChromeMetrics.fileDragEdgeApproachBand
+    ) {
+        self.dwellThreshold = dwellThreshold
+        self.edgeTriggerBand = edgeTriggerBand
+        self.fileDragApproachBand = fileDragApproachBand
+    }
+
+    public mutating func reset() {
+        dwellStartTime = nil
+    }
+
+    public mutating func evaluate(
+        mouseLocation: NSPoint,
+        screenFrame: NSRect,
+        edgeSide: EdgeSide,
+        isSidebarVisible: Bool,
+        isHoverRevealEnabled: Bool,
+        isFileDragActive: Bool,
+        now: TimeInterval
+    ) -> EdgeRevealAction {
+        guard !isSidebarVisible else {
+            reset()
+            return .none
+        }
+
+        let withinVerticalBounds =
+            mouseLocation.y >= screenFrame.minY && mouseLocation.y <= screenFrame.maxY
+        guard withinVerticalBounds else {
+            reset()
+            return .none
+        }
+
+        if isFileDragActive,
+           Self.isInEdgeBand(
+               x: mouseLocation.x,
+               screenFrame: screenFrame,
+               edgeSide: edgeSide,
+               band: fileDragApproachBand
+           )
+        {
+            reset()
+            return .reveal
+        }
+
+        guard isHoverRevealEnabled else {
+            reset()
+            return .none
+        }
+
+        guard Self.isInEdgeBand(
+            x: mouseLocation.x,
+            screenFrame: screenFrame,
+            edgeSide: edgeSide,
+            band: edgeTriggerBand
+        ) else {
+            reset()
+            return .none
+        }
+
+        guard let startedAt = dwellStartTime else {
+            dwellStartTime = now
+            return .wait(remaining: dwellThreshold)
+        }
+
+        let elapsed = now - startedAt
+        if elapsed >= dwellThreshold {
+            reset()
+            return .reveal
+        }
+        return .wait(remaining: dwellThreshold - elapsed)
+    }
+
+    private static func isInEdgeBand(
+        x: CGFloat,
+        screenFrame: NSRect,
+        edgeSide: EdgeSide,
+        band: CGFloat
+    ) -> Bool {
+        switch edgeSide {
+        case .right:
+            x >= screenFrame.maxX - band && x <= screenFrame.maxX + 1
+        case .left:
+            x <= screenFrame.minX + band && x >= screenFrame.minX - 1
+        }
+    }
+}
+
+/// Transparent vertical strip along the `EdgeSidebar`'s inner edge enabling direct live width resizing (D1).
+@MainActor
+private final class InnerEdgeResizeView: NSView {
+    private var dragStartX: CGFloat?
+
+    var onResizeBegan: (() -> Void)?
+    var onResizeChanged: ((CGFloat) -> Void)?
+    var onResizeEnded: ((CGFloat) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func resetCursorRects() {
+        discardCursorRects()
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        dragStartX = NSEvent.mouseLocation.x
+        NSCursor.resizeLeftRight.set()
+        onResizeBegan?()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let startX = dragStartX else { return }
+        NSCursor.resizeLeftRight.set()
+        onResizeChanged?(NSEvent.mouseLocation.x - startX)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let startX = dragStartX else { return }
+        dragStartX = nil
+        NSCursor.arrow.set()
+        onResizeEnded?(NSEvent.mouseLocation.x - startX)
     }
 }

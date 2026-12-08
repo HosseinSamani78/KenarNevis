@@ -42,6 +42,14 @@ public struct SettingsPopoverView: View {
                     )
 
                     Toggle(
+                        strings.settingsEdgeHoverRevealLabel,
+                        isOn: Binding(
+                            get: { settings.edgeHoverReveal },
+                            set: { flag in store.updateSettings { $0.edgeHoverReveal = flag } }
+                        )
+                    )
+
+                    Toggle(
                         strings.keepOpenLabel,
                         isOn: Binding(
                             get: { settings.keepSidebarOpen },

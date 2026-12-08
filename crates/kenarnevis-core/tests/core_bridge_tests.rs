@@ -449,3 +449,193 @@ fn test_delete_last_folder_allows_empty_vault_and_persists_zero_folders() {
         "zero-folder vault must remain empty across relaunch"
     );
 }
+
+#[test]
+fn test_settings_schema_v2_defaults_per_display_widths_offset_hover_and_v1_migration() {
+    let dir = tempdir().expect("create temp root");
+    let config_dir = dir.path().join("cfg");
+    let vault_dir = dir.path().join("vault");
+
+    let engine = KenarNevisEngine::open(
+        config_dir.to_string_lossy().into_owned(),
+        Some(vault_dir.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open fresh vault");
+
+    let initial = engine.snapshot();
+    assert_eq!(
+        initial.settings.schema_version, 2,
+        "fresh settings must use schema version 2"
+    );
+    assert!(
+        (initial.settings.sidebar_width - 300.0).abs() < 0.01,
+        "first launch sidebar_width must default to 300pt"
+    );
+    assert!(
+        initial.settings.sidebar_widths_by_display.is_empty(),
+        "fresh settings must have empty per-display width map"
+    );
+    assert!(
+        (initial.settings.open_bar_vertical_offset - 0.5).abs() < 0.001,
+        "open_bar_vertical_offset must default to 0.5 (vertically centered)"
+    );
+    assert!(
+        initial.settings.edge_hover_reveal,
+        "edge_hover_reveal must default to true per D3"
+    );
+    assert!(
+        !initial.strings.settings_edge_hover_reveal_label.is_empty(),
+        "localized edge-hover reveal label must be non-empty"
+    );
+    assert!(
+        !initial.strings.open_bar_accessibility_label.is_empty(),
+        "localized OpenBar accessibility label must be non-empty"
+    );
+
+    // Persist per-display widths, vertical offset, and edge_hover_reveal toggle + verify clamping.
+    let mut updated = initial.settings.clone();
+    updated.sidebar_width = 180.0; // below 220pt minimum -> clamps to 220.0
+    updated
+        .sidebar_widths_by_display
+        .insert("display-1".into(), 260.0);
+    updated
+        .sidebar_widths_by_display
+        .insert("display-2".into(), 120.0); // below 220pt minimum -> clamps to 220.0
+    updated.open_bar_vertical_offset = 0.28;
+    updated.edge_hover_reveal = false;
+
+    let after_update = engine
+        .update_settings(updated)
+        .expect("update settings with v2 fields");
+    assert!(
+        (after_update.settings.sidebar_width - 220.0).abs() < 0.01,
+        "sidebar_width below 220pt must clamp to 220pt"
+    );
+    assert!(
+        (after_update
+            .settings
+            .sidebar_widths_by_display
+            .get("display-1")
+            .copied()
+            .unwrap_or_default()
+            - 260.0)
+            .abs()
+            < 0.01,
+        "display-1 width must preserve valid 260pt value"
+    );
+    assert!(
+        (after_update
+            .settings
+            .sidebar_widths_by_display
+            .get("display-2")
+            .copied()
+            .unwrap_or_default()
+            - 220.0)
+            .abs()
+            < 0.01,
+        "display-2 width below 220pt must clamp to 220pt"
+    );
+    assert!(
+        (after_update.settings.open_bar_vertical_offset - 0.28).abs() < 0.001,
+        "open_bar_vertical_offset must update to 0.28"
+    );
+    assert!(
+        !after_update.settings.edge_hover_reveal,
+        "edge_hover_reveal must reflect disabled toggle"
+    );
+
+    // Clamp out-of-range vertical offsets to 0.0..=1.0.
+    let mut clamped_high = after_update.settings.clone();
+    clamped_high.open_bar_vertical_offset = 1.75;
+    let high_snap = engine
+        .update_settings(clamped_high)
+        .expect("clamp high offset");
+    assert!(
+        (high_snap.settings.open_bar_vertical_offset - 1.0).abs() < 0.001,
+        "open_bar_vertical_offset above 1.0 must clamp to 1.0"
+    );
+
+    let mut restored_offset = high_snap.settings.clone();
+    restored_offset.open_bar_vertical_offset = 0.28;
+    engine
+        .update_settings(restored_offset)
+        .expect("restore offset before relaunch");
+    drop(engine);
+
+    // Reopen from disk and confirm per-display widths, offset, and hover reveal persisted.
+    let reopened = KenarNevisEngine::open(config_dir.to_string_lossy().into_owned(), None, false)
+        .expect("reopen vault for v2 settings persistence");
+    let persisted = reopened.snapshot().settings;
+    assert_eq!(
+        persisted.schema_version, 2,
+        "persisted settings must retain schema version 2"
+    );
+    assert_eq!(
+        persisted.sidebar_widths_by_display.get("display-1"),
+        Some(&260.0),
+        "display-1 width must persist across relaunch"
+    );
+    assert_eq!(
+        persisted.sidebar_widths_by_display.get("display-2"),
+        Some(&220.0),
+        "display-2 clamped width must persist across relaunch"
+    );
+    assert!(
+        (persisted.open_bar_vertical_offset - 0.28).abs() < 0.001,
+        "open_bar_vertical_offset must persist across relaunch"
+    );
+    assert!(
+        !persisted.edge_hover_reveal,
+        "edge_hover_reveal toggle must persist across relaunch"
+    );
+
+    // Verify legacy v1 settings.json (missing v2 fields) migrates cleanly to v2 defaults.
+    let legacy_dir = tempdir().expect("create temp root for v1 migration");
+    let legacy_cfg = legacy_dir.path().join("cfg");
+    let legacy_vault = legacy_dir.path().join("vault");
+    fs::create_dir_all(&legacy_cfg).expect("create legacy cfg");
+    fs::create_dir_all(&legacy_vault).expect("create legacy vault");
+    let legacy_json = format!(
+        r#"{{
+            "schema_version": 1,
+            "vault_path": "{}",
+            "edge_side": "right",
+            "keep_sidebar_open": false,
+            "show_open_bar": true,
+            "sidebar_width": 392.0,
+            "global_hotkey": "opt+cmd+n",
+            "default_edit_mode": "rendered",
+            "ui_locale": "fa",
+            "calendar_kind": "jalali",
+            "numeral_kind": "persian",
+            "font_pairing": {{
+                "persian_family": "Vazirmatn",
+                "latin_family": "SF Pro Text",
+                "font_size": 13.5,
+                "line_spacing": 5.0,
+                "writing_direction": "auto"
+            }}
+        }}"#,
+        legacy_vault.to_string_lossy()
+    );
+    fs::write(legacy_cfg.join("settings.json"), legacy_json).expect("write v1 settings.json");
+
+    let migrated_engine =
+        KenarNevisEngine::open(legacy_cfg.to_string_lossy().into_owned(), None, false)
+            .expect("open engine with legacy v1 settings.json");
+    let migrated = migrated_engine.snapshot().settings;
+    assert_eq!(migrated.schema_version, 2, "v1 settings must migrate to v2");
+    assert!(
+        migrated.edge_hover_reveal,
+        "migrated v1 settings must default edge_hover_reveal to true"
+    );
+    assert!(
+        (migrated.open_bar_vertical_offset - 0.5).abs() < 0.001,
+        "migrated v1 settings must default open_bar_vertical_offset to 0.5"
+    );
+    assert!(
+        migrated.sidebar_widths_by_display.is_empty(),
+        "migrated v1 settings must start with an empty per-display width map"
+    );
+}

@@ -18,6 +18,21 @@ public enum KenarChromeMetrics {
     public static let headerButtonDiameter: CGFloat = 32
     public static let toolbarButtonDiameter: CGFloat = 30
     public static let minimumHitTarget: CGFloat = 28
+
+    // OpenBar & EdgeSidebar resize metrics (docs/specs/edge-sidebar-shell.md §2, §3.2, D1, D3, D6)
+    public static let openBarCapsuleWidth: CGFloat = 6
+    public static let openBarCapsuleHeight: CGFloat = 56
+    public static let openBarOpenGap: CGFloat = 6
+    public static let openBarCollapsedInset: CGFloat = 2
+    public static let openBarClickThreshold: CGFloat = 4
+    public static let openBarDirectionLockThreshold: CGFloat = 6
+    public static let minSidebarWidth: CGFloat = 220
+    public static let defaultSidebarWidth: CGFloat = 300
+    public static let maxSidebarWidthFraction: CGFloat = 0.5
+    public static let innerEdgeResizeHitWidth: CGFloat = 8
+    public static let edgeHoverDwellSeconds: TimeInterval = 0.30
+    public static let edgeHoverTriggerBand: CGFloat = 2
+    public static let fileDragEdgeApproachBand: CGFloat = 16
 }
 
 /// Named motion primitives adhering to Apple platform spring & accessibility conventions.

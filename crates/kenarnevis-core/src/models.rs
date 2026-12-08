@@ -1,7 +1,20 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
-pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
+pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 2;
 pub const VAULT_LAYOUT_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_SIDEBAR_WIDTH: f32 = 300.0;
+pub const MIN_SIDEBAR_WIDTH: f32 = 220.0;
+pub const MAX_SIDEBAR_WIDTH: f32 = 2000.0;
+pub const DEFAULT_OPEN_BAR_VERTICAL_OFFSET: f32 = 0.5;
+
+fn default_open_bar_vertical_offset() -> f32 {
+    DEFAULT_OPEN_BAR_VERTICAL_OFFSET
+}
+
+fn default_edge_hover_reveal() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum, Default)]
 #[serde(rename_all = "snake_case")]
@@ -187,6 +200,12 @@ pub struct AppSettings {
     pub keep_sidebar_open: bool,
     pub show_open_bar: bool,
     pub sidebar_width: f32,
+    #[serde(default)]
+    pub sidebar_widths_by_display: HashMap<String, f32>,
+    #[serde(default = "default_open_bar_vertical_offset")]
+    pub open_bar_vertical_offset: f32,
+    #[serde(default = "default_edge_hover_reveal")]
+    pub edge_hover_reveal: bool,
     pub global_hotkey: String,
     pub default_edit_mode: BlockEditMode,
     pub ui_locale: UiLocale,
@@ -203,7 +222,10 @@ impl AppSettings {
             edge_side: EdgeSide::Right,
             keep_sidebar_open: false,
             show_open_bar: true,
-            sidebar_width: 392.0,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            sidebar_widths_by_display: HashMap::new(),
+            open_bar_vertical_offset: DEFAULT_OPEN_BAR_VERTICAL_OFFSET,
+            edge_hover_reveal: true,
             global_hotkey: "opt+cmd+n".to_string(),
             default_edit_mode: BlockEditMode::Rendered,
             ui_locale: UiLocale::Fa,
@@ -217,7 +239,24 @@ impl AppSettings {
         if self.schema_version < APP_SETTINGS_SCHEMA_VERSION {
             self.schema_version = APP_SETTINGS_SCHEMA_VERSION;
         }
-        self.sidebar_width = self.sidebar_width.clamp(320.0, 560.0);
+        if !self.sidebar_width.is_finite() {
+            self.sidebar_width = DEFAULT_SIDEBAR_WIDTH;
+        }
+        self.sidebar_width = self
+            .sidebar_width
+            .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+
+        self.sidebar_widths_by_display
+            .retain(|key, value| !key.trim().is_empty() && value.is_finite());
+        for width in self.sidebar_widths_by_display.values_mut() {
+            *width = width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+        }
+
+        if !self.open_bar_vertical_offset.is_finite() {
+            self.open_bar_vertical_offset = DEFAULT_OPEN_BAR_VERTICAL_OFFSET;
+        }
+        self.open_bar_vertical_offset = self.open_bar_vertical_offset.clamp(0.0, 1.0);
+
         self.font_pairing.font_size = self.font_pairing.font_size.clamp(10.0, 28.0);
         self.font_pairing.line_spacing = self.font_pairing.line_spacing.clamp(0.0, 20.0);
     }
@@ -289,6 +328,8 @@ pub struct LocalizedStrings {
     pub settings_edge_right: String,
     pub settings_edge_left: String,
     pub settings_open_bar_label: String,
+    pub settings_edge_hover_reveal_label: String,
+    pub open_bar_accessibility_label: String,
     pub settings_language_label: String,
     pub settings_calendar_label: String,
     pub settings_numerals_label: String,
