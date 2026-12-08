@@ -2,9 +2,6 @@
 set -euo pipefail
 
 staged_all=()
-staged_frontend=()
-staged_frontend_lint=()
-staged_e2e=()
 staged_rust=()
 staged_cargo=false
 staged_glossary_full=false
@@ -17,57 +14,28 @@ while IFS= read -r -d '' path; do
       ;;
   esac
   case "$path" in
-    src-tauri/tests/e2e/*|playwright.config.ts)
-      staged_e2e+=("$path")
-      ;;
-    src-tauri/*.rs)
+    crates/kenarnevis-core/*.rs)
       staged_rust+=("$path")
       ;;
-    src-tauri/Cargo.toml|src-tauri/Cargo.lock)
+    crates/kenarnevis-core/Cargo.toml|Cargo.toml|Cargo.lock)
       staged_cargo=true
-      ;;
-    frontend/*)
-      staged_frontend+=("$path")
-      case "$path" in
-        *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs)
-          staged_frontend_lint+=("$path")
-          ;;
-      esac
       ;;
   esac
 done < <(git diff --cached --name-only -z --diff-filter=ACMR)
 
 if [ "$staged_glossary_full" = true ]; then
   echo "[pre-commit] Running glossary checker tests and full repository scan..."
-  npm run test:glossary
-  npm run lint:glossary
+  node --test scripts/check-glossary.test.mjs
+  node scripts/check-glossary.mjs
 elif [ ${#staged_all[@]} -gt 0 ]; then
   echo "[pre-commit] Checking staged files against GLOSSARY.md _Avoid_ terms..."
   node scripts/check-glossary.mjs "${staged_all[@]}"
 fi
 
-if [ ${#staged_frontend[@]} -gt 0 ]; then
-  if [ ${#staged_frontend_lint[@]} -gt 0 ]; then
-    echo "[pre-commit] Linting staged frontend files with oxlint..."
-    if [ -x "./frontend/node_modules/.bin/oxlint" ]; then
-      ./frontend/node_modules/.bin/oxlint -c frontend/.oxlintrc.json "${staged_frontend_lint[@]}"
-    else
-      npm run lint:frontend
-    fi
-  fi
-  echo "[pre-commit] Typechecking frontend (tsc -b)..."
-  npm run typecheck:frontend
-fi
-
-if [ ${#staged_e2e[@]} -gt 0 ]; then
-  echo "[pre-commit] Typechecking E2E suite..."
-  npm run typecheck:e2e
-fi
-
 if [ ${#staged_rust[@]} -gt 0 ]; then
   echo "[pre-commit] Checking formatting on staged Rust files..."
   rustfmt --edition 2024 --check "${staged_rust[@]}"
-elif [ "$staged_cargo" = true ]; then
+elif [ "$staged_cargo" = true ] && [ -f "crates/kenarnevis-core/Cargo.toml" ]; then
   echo "[pre-commit] Checking Rust workspace formatting..."
-  cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+  cargo fmt --manifest-path crates/kenarnevis-core/Cargo.toml -- --check
 fi

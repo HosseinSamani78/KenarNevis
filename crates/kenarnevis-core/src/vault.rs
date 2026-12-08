@@ -1,0 +1,1176 @@
+use crate::bento::{PackItem, pack_two_column_bento};
+use crate::localization::{format_timestamp_ms, localized_strings};
+use crate::markdown::{
+    derive_block_title, resolve_effective_direction, strip_markdown_to_plain_text,
+    toggle_checklist_at_line,
+};
+use crate::models::{
+    APP_SETTINGS_SCHEMA_VERSION, AccentTint, AppSettings, BlockEditMode, BlockFontOverride,
+    BlockSize, CoreError, FolderSummary, GridSlot, NoteBlock, UiLocale,
+    VAULT_LAYOUT_SCHEMA_VERSION, WorkspaceSnapshot,
+};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
+
+const METADATA_DIR_NAME: &str = ".kenarnevis";
+const LAYOUT_FILE_NAME: &str = "layout.json";
+const SETTINGS_FILE_NAME: &str = "settings.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedFolder {
+    id: String,
+    dir_name: String,
+    display_name: String,
+    order_index: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedBlockMeta {
+    id: String,
+    folder_id: String,
+    file_name: String,
+    size: BlockSize,
+    order_index: u32,
+    pinned: bool,
+    tint: AccentTint,
+    edit_mode: BlockEditMode,
+    #[serde(default)]
+    font_override: Option<BlockFontOverride>,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct VaultLayout {
+    schema_version: u32,
+    active_folder_id: String,
+    folders: Vec<PersistedFolder>,
+    blocks: Vec<PersistedBlockMeta>,
+}
+
+impl Default for VaultLayout {
+    fn default() -> Self {
+        Self {
+            schema_version: VAULT_LAYOUT_SCHEMA_VERSION,
+            active_folder_id: String::new(),
+            folders: Vec::new(),
+            blocks: Vec::new(),
+        }
+    }
+}
+
+pub struct WorkspaceState {
+    config_dir: PathBuf,
+    settings: AppSettings,
+    vault_root: PathBuf,
+    layout: VaultLayout,
+    block_contents: HashMap<String, String>,
+    search_query: String,
+}
+
+impl WorkspaceState {
+    pub fn open(
+        config_dir: PathBuf,
+        vault_override: Option<PathBuf>,
+        seed_if_empty: bool,
+    ) -> Result<Self, CoreError> {
+        ensure_dir(&config_dir)?;
+        let mut settings = load_or_init_settings(&config_dir, vault_override.as_deref())?;
+        if let Some(override_dir) = vault_override {
+            settings.vault_path = override_dir.to_string_lossy().into_owned();
+            save_settings(&config_dir, &settings)?;
+        }
+
+        let vault_root = PathBuf::from(&settings.vault_path);
+        ensure_dir(&vault_root)?;
+
+        let is_brand_new_vault =
+            !layout_path(&vault_root).exists() && !vault_has_any_md(&vault_root);
+        let layout = load_or_default_layout(&vault_root)?;
+
+        let mut state = Self {
+            config_dir,
+            settings,
+            vault_root,
+            layout,
+            block_contents: HashMap::new(),
+            search_query: String::new(),
+        };
+
+        state.reconcile_with_disk()?;
+
+        if is_brand_new_vault && seed_if_empty && state.layout.blocks.is_empty() {
+            state.seed_welcome_blocks()?;
+        }
+
+        Ok(state)
+    }
+
+    pub fn snapshot(&self) -> WorkspaceSnapshot {
+        let mut sorted_folders = self.layout.folders.clone();
+        sorted_folders.sort_by_key(|f| f.order_index);
+
+        let folders: Vec<FolderSummary> = sorted_folders
+            .iter()
+            .map(|f| {
+                let count = self
+                    .layout
+                    .blocks
+                    .iter()
+                    .filter(|b| b.folder_id == f.id)
+                    .count() as u32;
+                FolderSummary {
+                    id: f.id.clone(),
+                    name: f.display_name.clone(),
+                    order_index: f.order_index,
+                    block_count: count,
+                }
+            })
+            .collect();
+
+        let query_norm = self.search_query.trim().to_lowercase();
+        let matching_metas: Vec<&PersistedBlockMeta> = self
+            .layout
+            .blocks
+            .iter()
+            .filter(|b| b.folder_id == self.layout.active_folder_id)
+            .filter(|b| {
+                if query_norm.is_empty() {
+                    return true;
+                }
+                let content = self
+                    .block_contents
+                    .get(&b.id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                content.to_lowercase().contains(&query_norm)
+            })
+            .collect();
+
+        let pack_inputs: Vec<PackItem> = matching_metas
+            .iter()
+            .map(|b| PackItem {
+                id: b.id.clone(),
+                size: b.size,
+                pinned: b.pinned,
+                order_index: b.order_index,
+            })
+            .collect();
+
+        let (packed_items, grid_row_count) = pack_two_column_bento(pack_inputs);
+        let meta_by_id: HashMap<&str, &PersistedBlockMeta> =
+            matching_metas.iter().map(|m| (m.id.as_str(), *m)).collect();
+
+        let fallback_rtl = self.settings.ui_locale == UiLocale::Fa;
+
+        let mut blocks = Vec::with_capacity(packed_items.len());
+        for packed in packed_items {
+            if let Some(meta) = meta_by_id.get(packed.id.as_str()) {
+                blocks.push(self.build_note_block(meta, packed.slot, fallback_rtl));
+            }
+        }
+
+        WorkspaceSnapshot {
+            settings: self.settings.clone(),
+            folders,
+            active_folder_id: self.layout.active_folder_id.clone(),
+            search_query: self.search_query.clone(),
+            blocks,
+            grid_row_count,
+            strings: localized_strings(self.settings.ui_locale),
+        }
+    }
+
+    pub fn reload_from_disk(&mut self) -> Result<WorkspaceSnapshot, CoreError> {
+        self.reconcile_with_disk()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_search_query(&mut self, query: String) -> WorkspaceSnapshot {
+        self.search_query = query;
+        self.snapshot()
+    }
+
+    pub fn set_active_folder(&mut self, folder_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        if !self.layout.folders.iter().any(|f| f.id == folder_id) {
+            return Err(CoreError::NotFound {
+                message: format!("folder '{folder_id}' does not exist"),
+            });
+        }
+        self.layout.active_folder_id = folder_id.to_string();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn create_folder(&mut self, name: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        let trimmed = name.trim();
+        let dir_name = sanitize_name_for_fs(trimmed)?;
+        let unique_dir = self.unique_folder_dir_name(&dir_name);
+
+        let folder_path = self.confined_vault_subpath(&unique_dir)?;
+        ensure_dir(&folder_path)?;
+
+        let id = Uuid::new_v4().to_string();
+        let next_order = self
+            .layout
+            .folders
+            .iter()
+            .map(|f| f.order_index)
+            .max()
+            .map_or(0, |m| m + 1);
+
+        self.layout.folders.push(PersistedFolder {
+            id: id.clone(),
+            dir_name: unique_dir,
+            display_name: trimmed.to_string(),
+            order_index: next_order,
+        });
+        self.layout.active_folder_id = id;
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn rename_folder(
+        &mut self,
+        folder_id: &str,
+        new_name: &str,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let trimmed = new_name.trim();
+        let desired_dir = sanitize_name_for_fs(trimmed)?;
+
+        let idx = self
+            .layout
+            .folders
+            .iter()
+            .position(|f| f.id == folder_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("folder '{folder_id}' not found"),
+            })?;
+
+        let old_dir = self.layout.folders[idx].dir_name.clone();
+        if desired_dir != old_dir {
+            let unique_dir = self.unique_folder_dir_name(&desired_dir);
+            let old_path = self.confined_vault_subpath(&old_dir)?;
+            let new_path = self.confined_vault_subpath(&unique_dir)?;
+            if old_path.exists() {
+                fs::rename(&old_path, &new_path).map_err(|e| CoreError::Storage {
+                    message: format!("rename folder directory: {e}"),
+                })?;
+            } else {
+                ensure_dir(&new_path)?;
+            }
+            self.layout.folders[idx].dir_name = unique_dir;
+        }
+        self.layout.folders[idx].display_name = trimmed.to_string();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn delete_folder(&mut self, folder_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        if self.layout.folders.len() <= 1 {
+            return Err(CoreError::InvalidInput {
+                message: "cannot delete the last remaining folder".into(),
+            });
+        }
+
+        let idx = self
+            .layout
+            .folders
+            .iter()
+            .position(|f| f.id == folder_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("folder '{folder_id}' not found"),
+            })?;
+
+        let removed = self.layout.folders.remove(idx);
+        let dir_path = self.confined_vault_subpath(&removed.dir_name)?;
+        if dir_path.exists() {
+            fs::remove_dir_all(&dir_path).map_err(|e| CoreError::Storage {
+                message: format!("delete folder directory: {e}"),
+            })?;
+        }
+
+        let removed_block_ids: Vec<String> = self
+            .layout
+            .blocks
+            .iter()
+            .filter(|b| b.folder_id == folder_id)
+            .map(|b| b.id.clone())
+            .collect();
+        for bid in removed_block_ids {
+            self.block_contents.remove(&bid);
+        }
+        self.layout.blocks.retain(|b| b.folder_id != folder_id);
+
+        if self.layout.active_folder_id == folder_id
+            && let Some(first) = self.layout.folders.iter().min_by_key(|f| f.order_index)
+        {
+            self.layout.active_folder_id = first.id.clone();
+        }
+
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn create_block(
+        &mut self,
+        folder_id: Option<&str>,
+        initial_markdown: &str,
+        size: BlockSize,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let target_folder_id = folder_id
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| self.layout.active_folder_id.clone());
+
+        let folder_dir = self.folder_dir_name(&target_folder_id)?;
+        let now_ms = Utc::now().timestamp_millis();
+        let id = Uuid::new_v4().to_string();
+        let short_id = &id[..8];
+        let title_slug = derive_slug_from_markdown(initial_markdown);
+        let base_stem = if title_slug.is_empty() {
+            format!("note-{short_id}")
+        } else {
+            format!("{title_slug}-{short_id}")
+        };
+        let file_name = self.unique_note_file_name(&folder_dir, &base_stem)?;
+
+        // Shift existing unpinned blocks down by 1 so newly created blocks appear near the top.
+        for existing in &mut self.layout.blocks {
+            if existing.folder_id == target_folder_id && !existing.pinned {
+                existing.order_index += 1;
+            }
+        }
+
+        let file_path = self.confined_note_path(&folder_dir, &file_name)?;
+        write_atomic(&file_path, initial_markdown.as_bytes())?;
+
+        let meta = PersistedBlockMeta {
+            id: id.clone(),
+            folder_id: target_folder_id,
+            file_name,
+            size,
+            order_index: 0,
+            pinned: false,
+            tint: AccentTint::Neutral,
+            edit_mode: self.settings.default_edit_mode,
+            font_override: None,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+
+        self.block_contents.insert(id, initial_markdown.to_string());
+        self.layout.blocks.push(meta);
+        self.normalize_folder_order(&self.layout.active_folder_id.clone());
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn update_block_markdown(
+        &mut self,
+        block_id: &str,
+        markdown: &str,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let (folder_id, file_name) = {
+            let meta = self.find_block_mut(block_id)?;
+            meta.updated_at_ms = Utc::now().timestamp_millis();
+            (meta.folder_id.clone(), meta.file_name.clone())
+        };
+        let folder_dir = self.folder_dir_name(&folder_id)?;
+        let file_path = self.confined_note_path(&folder_dir, &file_name)?;
+        write_atomic(&file_path, markdown.as_bytes())?;
+        self.block_contents
+            .insert(block_id.to_string(), markdown.to_string());
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn toggle_block_checklist_line(
+        &mut self,
+        block_id: &str,
+        line_index: u32,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let current =
+            self.block_contents
+                .get(block_id)
+                .cloned()
+                .ok_or_else(|| CoreError::NotFound {
+                    message: format!("block '{block_id}' not found"),
+                })?;
+
+        if let Some(updated) = toggle_checklist_at_line(&current, line_index) {
+            return self.update_block_markdown(block_id, &updated);
+        }
+        Ok(self.snapshot())
+    }
+
+    pub fn cycle_block_size(&mut self, block_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        let meta = self.find_block_mut(block_id)?;
+        meta.size = meta.size.cycle_next();
+        meta.updated_at_ms = Utc::now().timestamp_millis();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_block_size(
+        &mut self,
+        block_id: &str,
+        size: BlockSize,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let meta = self.find_block_mut(block_id)?;
+        meta.size = size;
+        meta.updated_at_ms = Utc::now().timestamp_millis();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_block_edit_mode(
+        &mut self,
+        block_id: &str,
+        mode: BlockEditMode,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let meta = self.find_block_mut(block_id)?;
+        meta.edit_mode = mode;
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn toggle_block_edit_mode(
+        &mut self,
+        block_id: &str,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let meta = self.find_block_mut(block_id)?;
+        meta.edit_mode = meta.edit_mode.toggled();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn toggle_block_pin(&mut self, block_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        let folder_id = {
+            let meta = self.find_block_mut(block_id)?;
+            meta.pinned = !meta.pinned;
+            meta.updated_at_ms = Utc::now().timestamp_millis();
+            meta.folder_id.clone()
+        };
+        self.normalize_folder_order(&folder_id);
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_block_tint(
+        &mut self,
+        block_id: &str,
+        tint: AccentTint,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let meta = self.find_block_mut(block_id)?;
+        meta.tint = tint;
+        meta.updated_at_ms = Utc::now().timestamp_millis();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn set_block_font_override(
+        &mut self,
+        block_id: &str,
+        font_override: Option<BlockFontOverride>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let cleaned = font_override.filter(|ov| !ov.is_empty());
+        let meta = self.find_block_mut(block_id)?;
+        meta.font_override = cleaned;
+        meta.updated_at_ms = Utc::now().timestamp_millis();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn reorder_block(
+        &mut self,
+        block_id: &str,
+        target_visual_index: u32,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let folder_id = self
+            .layout
+            .blocks
+            .iter()
+            .find(|b| b.id == block_id)
+            .map(|b| b.folder_id.clone())
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("block '{block_id}' not found"),
+            })?;
+
+        let mut folder_blocks: Vec<PersistedBlockMeta> = self
+            .layout
+            .blocks
+            .iter()
+            .filter(|b| b.folder_id == folder_id)
+            .cloned()
+            .collect();
+
+        folder_blocks.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| a.order_index.cmp(&b.order_index))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let from_idx = folder_blocks
+            .iter()
+            .position(|b| b.id == block_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("block '{block_id}' not found in folder"),
+            })?;
+
+        let moved = folder_blocks.remove(from_idx);
+        let pinned_count = folder_blocks.iter().filter(|b| b.pinned).count();
+        let clamped_target = if moved.pinned {
+            (target_visual_index as usize).min(pinned_count)
+        } else {
+            (target_visual_index as usize)
+                .max(pinned_count)
+                .min(folder_blocks.len())
+        };
+        folder_blocks.insert(clamped_target, moved);
+
+        let updated_orders: HashMap<String, u32> = folder_blocks
+            .into_iter()
+            .enumerate()
+            .map(|(idx, b)| (b.id, idx as u32))
+            .collect();
+
+        for block in &mut self.layout.blocks {
+            if let Some(&new_order) = updated_orders.get(&block.id) {
+                block.order_index = new_order;
+            }
+        }
+
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn move_block_to_folder(
+        &mut self,
+        block_id: &str,
+        target_folder_id: &str,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let target_dir = self.folder_dir_name(target_folder_id)?;
+        let (source_folder_id, old_file_name) = {
+            let meta = self.find_block_mut(block_id)?;
+            (meta.folder_id.clone(), meta.file_name.clone())
+        };
+        if source_folder_id == target_folder_id {
+            return Ok(self.snapshot());
+        }
+
+        let source_dir = self.folder_dir_name(&source_folder_id)?;
+        let old_path = self.confined_note_path(&source_dir, &old_file_name)?;
+        let stem = Path::new(&old_file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("note");
+        let new_file_name = self.unique_note_file_name(&target_dir, stem)?;
+        let new_path = self.confined_note_path(&target_dir, &new_file_name)?;
+
+        if old_path.exists() {
+            fs::rename(&old_path, &new_path).map_err(|e| CoreError::Storage {
+                message: format!("move note file across folders: {e}"),
+            })?;
+        } else {
+            let content = self
+                .block_contents
+                .get(block_id)
+                .map(String::as_str)
+                .unwrap_or("");
+            write_atomic(&new_path, content.as_bytes())?;
+        }
+
+        let meta = self.find_block_mut(block_id)?;
+        meta.folder_id = target_folder_id.to_string();
+        meta.file_name = new_file_name;
+        meta.order_index = 0;
+        meta.updated_at_ms = Utc::now().timestamp_millis();
+
+        self.normalize_folder_order(&source_folder_id);
+        self.normalize_folder_order(target_folder_id);
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn delete_block(&mut self, block_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
+        let idx = self
+            .layout
+            .blocks
+            .iter()
+            .position(|b| b.id == block_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("block '{block_id}' not found"),
+            })?;
+
+        let removed = self.layout.blocks.remove(idx);
+        self.block_contents.remove(block_id);
+
+        if let Ok(folder_dir) = self.folder_dir_name(&removed.folder_id)
+            && let Ok(file_path) = self.confined_note_path(&folder_dir, &removed.file_name)
+            && file_path.exists()
+        {
+            fs::remove_file(&file_path).map_err(|e| CoreError::Storage {
+                message: format!("remove note file: {e}"),
+            })?;
+        }
+
+        self.normalize_folder_order(&removed.folder_id);
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn update_settings(
+        &mut self,
+        mut new_settings: AppSettings,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        new_settings.migrate();
+        let new_vault_root = PathBuf::from(new_settings.vault_path.trim());
+        if new_vault_root.as_os_str().is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "vault_path must not be empty".into(),
+            });
+        }
+
+        let vault_changed = new_vault_root != self.vault_root;
+        if vault_changed {
+            ensure_dir(&new_vault_root)?;
+            self.vault_root = new_vault_root;
+            self.layout = load_or_default_layout(&self.vault_root)?;
+            self.block_contents.clear();
+            self.reconcile_with_disk()?;
+        }
+
+        self.settings = new_settings;
+        save_settings(&self.config_dir, &self.settings)?;
+        Ok(self.snapshot())
+    }
+
+    fn build_note_block(
+        &self,
+        meta: &PersistedBlockMeta,
+        slot: GridSlot,
+        fallback_rtl: bool,
+    ) -> NoteBlock {
+        let markdown = self
+            .block_contents
+            .get(&meta.id)
+            .cloned()
+            .unwrap_or_default();
+        let plain_text = strip_markdown_to_plain_text(&markdown);
+        let title = derive_block_title(&markdown);
+
+        let dir_policy = meta
+            .font_override
+            .as_ref()
+            .and_then(|ov| ov.writing_direction)
+            .unwrap_or(self.settings.font_pairing.writing_direction);
+        let effective_direction = resolve_effective_direction(dir_policy, &markdown, fallback_rtl);
+
+        let folder_dir = self
+            .layout
+            .folders
+            .iter()
+            .find(|f| f.id == meta.folder_id)
+            .map(|f| f.dir_name.as_str())
+            .unwrap_or("");
+        let file_path = self
+            .vault_root
+            .join(folder_dir)
+            .join(&meta.file_name)
+            .to_string_lossy()
+            .into_owned();
+
+        let formatted_date = format_timestamp_ms(
+            meta.updated_at_ms,
+            self.settings.calendar_kind,
+            self.settings.numeral_kind,
+            self.settings.ui_locale,
+        );
+
+        NoteBlock {
+            id: meta.id.clone(),
+            folder_id: meta.folder_id.clone(),
+            title,
+            markdown,
+            plain_text,
+            size: meta.size,
+            slot,
+            pinned: meta.pinned,
+            tint: meta.tint,
+            edit_mode: meta.edit_mode,
+            font_override: meta.font_override.clone(),
+            effective_direction,
+            created_at_ms: meta.created_at_ms,
+            updated_at_ms: meta.updated_at_ms,
+            formatted_date,
+            file_path,
+        }
+    }
+
+    fn reconcile_with_disk(&mut self) -> Result<(), CoreError> {
+        ensure_dir(&self.vault_root)?;
+        ensure_dir(&self.vault_root.join(METADATA_DIR_NAME))?;
+
+        // 1. Prune persisted folders whose directories disappeared, and adopt new subdirectories.
+        let mut disk_dirs: Vec<String> = Vec::new();
+        let entries = fs::read_dir(&self.vault_root).map_err(|e| CoreError::Storage {
+            message: format!("read vault root: {e}"),
+        })?;
+        for entry in entries.flatten() {
+            let file_type = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(_) => continue,
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if file_type.is_dir() {
+                disk_dirs.push(name);
+            }
+        }
+        disk_dirs.sort();
+
+        if self.layout.folders.is_empty() && disk_dirs.is_empty() {
+            let default_name = match self.settings.ui_locale {
+                UiLocale::Fa => "یادداشت‌ها",
+                UiLocale::En => "Notes",
+            };
+            ensure_dir(&self.vault_root.join(default_name))?;
+            disk_dirs.push(default_name.to_string());
+        }
+
+        let disk_dir_set: HashSet<&str> = disk_dirs.iter().map(String::as_str).collect();
+        self.layout
+            .folders
+            .retain(|f| disk_dir_set.contains(f.dir_name.as_str()));
+
+        for dir_name in &disk_dirs {
+            if !self.layout.folders.iter().any(|f| &f.dir_name == dir_name) {
+                let next_order = self
+                    .layout
+                    .folders
+                    .iter()
+                    .map(|f| f.order_index)
+                    .max()
+                    .map_or(0, |m| m + 1);
+                self.layout.folders.push(PersistedFolder {
+                    id: Uuid::new_v4().to_string(),
+                    dir_name: dir_name.clone(),
+                    display_name: dir_name.clone(),
+                    order_index: next_order,
+                });
+            }
+        }
+
+        if self.layout.folders.is_empty() {
+            let fallback = "Notes";
+            ensure_dir(&self.vault_root.join(fallback))?;
+            self.layout.folders.push(PersistedFolder {
+                id: Uuid::new_v4().to_string(),
+                dir_name: fallback.into(),
+                display_name: fallback.into(),
+                order_index: 0,
+            });
+        }
+
+        if !self
+            .layout
+            .folders
+            .iter()
+            .any(|f| f.id == self.layout.active_folder_id)
+            && let Some(first) = self.layout.folders.iter().min_by_key(|f| f.order_index)
+        {
+            self.layout.active_folder_id = first.id.clone();
+        }
+
+        // 2. Scan `.md` files inside each folder, load contents, prune deleted blocks, adopt new files.
+        let valid_folder_ids: HashSet<String> =
+            self.layout.folders.iter().map(|f| f.id.clone()).collect();
+        self.layout
+            .blocks
+            .retain(|b| valid_folder_ids.contains(&b.folder_id));
+
+        self.block_contents.clear();
+        let now_ms = Utc::now().timestamp_millis();
+
+        let folders_snapshot = self.layout.folders.clone();
+        for folder in &folders_snapshot {
+            let folder_path = self.vault_root.join(&folder.dir_name);
+            let mut found_files: HashSet<String> = HashSet::new();
+            if let Ok(entries) = fs::read_dir(&folder_path) {
+                let mut md_names: Vec<String> = entries
+                    .flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if !name.starts_with('.') && name.ends_with(".md") {
+                            Some(name)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                md_names.sort();
+
+                for file_name in md_names {
+                    let full_path = folder_path.join(&file_name);
+                    let Ok(raw) = fs::read_to_string(&full_path) else {
+                        continue;
+                    };
+                    found_files.insert(file_name.clone());
+
+                    if let Some(existing) = self
+                        .layout
+                        .blocks
+                        .iter()
+                        .find(|b| b.folder_id == folder.id && b.file_name == file_name)
+                    {
+                        self.block_contents.insert(existing.id.clone(), raw);
+                    } else {
+                        let id = Uuid::new_v4().to_string();
+                        let next_order = self
+                            .layout
+                            .blocks
+                            .iter()
+                            .filter(|b| b.folder_id == folder.id)
+                            .map(|b| b.order_index)
+                            .max()
+                            .map_or(0, |m| m + 1);
+                        self.layout.blocks.push(PersistedBlockMeta {
+                            id: id.clone(),
+                            folder_id: folder.id.clone(),
+                            file_name,
+                            size: BlockSize::WideCompact,
+                            order_index: next_order,
+                            pinned: false,
+                            tint: AccentTint::Neutral,
+                            edit_mode: self.settings.default_edit_mode,
+                            font_override: None,
+                            created_at_ms: now_ms,
+                            updated_at_ms: now_ms,
+                        });
+                        self.block_contents.insert(id, raw);
+                    }
+                }
+            }
+
+            self.layout
+                .blocks
+                .retain(|b| b.folder_id != folder.id || found_files.contains(&b.file_name));
+            self.normalize_folder_order(&folder.id);
+        }
+
+        self.save_layout()
+    }
+
+    fn seed_welcome_blocks(&mut self) -> Result<(), CoreError> {
+        let folder_id = self.layout.active_folder_id.clone();
+        let welcome_md = "# به کنارنویس خوش آمدید\n\nیادداشت‌های سریع شما همیشه در لبه صفحه مک آماده هستند. هر یادداشت یک فایل `.md` واقعی در پوشه شماست.";
+        let tasks_md = "### کارهای امروز\n- [x] نصب کنارنویس\n- [ ] تغییر نما با `⌘E`\n- [ ] ساخت یادداشت با `⌘N`";
+        let tips_md = "### میانبرها\n- `⌃⌥⌘Space` باز و بسته\n- `⌘E` نمای خوانا / مارک‌داون\n- `⌘C` کپی هوشمند";
+
+        self.create_block(Some(&folder_id), tips_md, BlockSize::CompactSquare)?;
+        self.create_block(Some(&folder_id), tasks_md, BlockSize::CompactSquare)?;
+        self.create_block(Some(&folder_id), welcome_md, BlockSize::WideCompact)?;
+
+        if let Some(first) = self
+            .layout
+            .blocks
+            .iter_mut()
+            .find(|b| b.order_index == 0 && b.folder_id == folder_id)
+        {
+            first.pinned = true;
+            first.tint = AccentTint::Amber;
+        }
+        self.save_layout()
+    }
+
+    fn find_block_mut(&mut self, block_id: &str) -> Result<&mut PersistedBlockMeta, CoreError> {
+        self.layout
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == block_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("block '{block_id}' not found"),
+            })
+    }
+
+    fn folder_dir_name(&self, folder_id: &str) -> Result<String, CoreError> {
+        self.layout
+            .folders
+            .iter()
+            .find(|f| f.id == folder_id)
+            .map(|f| f.dir_name.clone())
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("folder '{folder_id}' not found"),
+            })
+    }
+
+    fn normalize_folder_order(&mut self, folder_id: &str) {
+        let mut indices: Vec<(String, bool, u32)> = self
+            .layout
+            .blocks
+            .iter()
+            .filter(|b| b.folder_id == folder_id)
+            .map(|b| (b.id.clone(), b.pinned, b.order_index))
+            .collect();
+
+        indices.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let rank_map: HashMap<String, u32> = indices
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (id, _, _))| (id, idx as u32))
+            .collect();
+
+        for block in &mut self.layout.blocks {
+            if let Some(&rank) = rank_map.get(&block.id) {
+                block.order_index = rank;
+            }
+        }
+    }
+
+    fn unique_folder_dir_name(&self, base: &str) -> String {
+        if !self.layout.folders.iter().any(|f| f.dir_name == base)
+            && !self.vault_root.join(base).exists()
+        {
+            return base.to_string();
+        }
+        let mut suffix = 2u32;
+        loop {
+            let candidate = format!("{base}-{suffix}");
+            if !self.layout.folders.iter().any(|f| f.dir_name == candidate)
+                && !self.vault_root.join(&candidate).exists()
+            {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+
+    fn unique_note_file_name(&self, folder_dir: &str, stem: &str) -> Result<String, CoreError> {
+        let safe_stem = sanitize_name_for_fs(stem)?;
+        let candidate = format!("{safe_stem}.md");
+        let folder_path = self.confined_vault_subpath(folder_dir)?;
+        if !folder_path.join(&candidate).exists() {
+            return Ok(candidate);
+        }
+        let mut suffix = 2u32;
+        loop {
+            let next = format!("{safe_stem}-{suffix}.md");
+            if !folder_path.join(&next).exists() {
+                return Ok(next);
+            }
+            suffix += 1;
+        }
+    }
+
+    fn confined_vault_subpath(&self, single_component: &str) -> Result<PathBuf, CoreError> {
+        validate_single_path_component(single_component)?;
+        Ok(self.vault_root.join(single_component))
+    }
+
+    fn confined_note_path(&self, folder_dir: &str, file_name: &str) -> Result<PathBuf, CoreError> {
+        validate_single_path_component(folder_dir)?;
+        validate_single_path_component(file_name)?;
+        Ok(self.vault_root.join(folder_dir).join(file_name))
+    }
+
+    fn save_layout(&self) -> Result<(), CoreError> {
+        let mut out = self.layout.clone();
+        out.schema_version = VAULT_LAYOUT_SCHEMA_VERSION;
+        let json = serde_json::to_string_pretty(&out).map_err(|e| CoreError::Storage {
+            message: format!("serialize vault layout: {e}"),
+        })?;
+        write_atomic(&layout_path(&self.vault_root), json.as_bytes())
+    }
+}
+
+fn layout_path(vault_root: &Path) -> PathBuf {
+    vault_root.join(METADATA_DIR_NAME).join(LAYOUT_FILE_NAME)
+}
+
+fn settings_path(config_dir: &Path) -> PathBuf {
+    config_dir.join(SETTINGS_FILE_NAME)
+}
+
+pub fn default_vault_dir(fallback_base: &Path) -> PathBuf {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home).join("Documents").join("KenarNevis");
+    }
+    fallback_base.join("Vault")
+}
+
+fn load_or_init_settings(
+    config_dir: &Path,
+    vault_override: Option<&Path>,
+) -> Result<AppSettings, CoreError> {
+    let path = settings_path(config_dir);
+    if path.exists() {
+        let raw = fs::read_to_string(&path).map_err(|e| CoreError::Storage {
+            message: format!("read settings.json: {e}"),
+        })?;
+        let mut parsed: AppSettings =
+            serde_json::from_str(&raw).map_err(|e| CoreError::Storage {
+                message: format!("parse settings.json: {e}"),
+            })?;
+        parsed.migrate();
+        return Ok(parsed);
+    }
+
+    let default_vault = vault_override
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_vault_dir(config_dir));
+    let mut initial = AppSettings::with_vault_path(default_vault.to_string_lossy().into_owned());
+    initial.schema_version = APP_SETTINGS_SCHEMA_VERSION;
+    save_settings(config_dir, &initial)?;
+    Ok(initial)
+}
+
+fn save_settings(config_dir: &Path, settings: &AppSettings) -> Result<(), CoreError> {
+    let mut out = settings.clone();
+    out.schema_version = APP_SETTINGS_SCHEMA_VERSION;
+    let json = serde_json::to_string_pretty(&out).map_err(|e| CoreError::Storage {
+        message: format!("serialize settings.json: {e}"),
+    })?;
+    write_atomic(&settings_path(config_dir), json.as_bytes())
+}
+
+fn load_or_default_layout(vault_root: &Path) -> Result<VaultLayout, CoreError> {
+    let path = layout_path(vault_root);
+    if !path.exists() {
+        return Ok(VaultLayout::default());
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| CoreError::Storage {
+        message: format!("read layout.json: {e}"),
+    })?;
+    serde_json::from_str(&raw).map_err(|e| CoreError::Storage {
+        message: format!("parse layout.json: {e}"),
+    })
+}
+
+fn vault_has_any_md(vault_root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(vault_root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir()
+            && let Ok(sub) = fs::read_dir(&path)
+            && sub
+                .flatten()
+                .any(|f| f.file_name().to_string_lossy().ends_with(".md"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn ensure_dir(dir: &Path) -> Result<(), CoreError> {
+    fs::create_dir_all(dir).map_err(|e| CoreError::Storage {
+        message: format!("create directory {}: {e}", dir.display()),
+    })
+}
+
+pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), CoreError> {
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent)?;
+    }
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let temp_path = path.with_file_name(format!(".{file_name}.tmp.{}", Uuid::new_v4()));
+
+    if let Err(e) = fs::write(&temp_path, contents) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(CoreError::Storage {
+            message: format!("write temporary file: {e}"),
+        });
+    }
+    if let Err(e) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(CoreError::Storage {
+            message: format!("atomic rename to {}: {e}", path.display()),
+        });
+    }
+    Ok(())
+}
+
+fn sanitize_name_for_fs(input: &str) -> Result<String, CoreError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput {
+            message: "name must not be empty".into(),
+        });
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.contains("..") {
+        return Err(CoreError::InvalidInput {
+            message: "path traversal tokens are not allowed".into(),
+        });
+    }
+
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '\0' | '<' | '>' | '"' | '|' | '?' | '*' => '-',
+            c if c.is_control() => ' ',
+            other => other,
+        })
+        .collect::<String>()
+        .trim()
+        .trim_start_matches('.')
+        .trim()
+        .to_string();
+
+    if cleaned.is_empty() {
+        return Err(CoreError::InvalidInput {
+            message: "name contains no valid filesystem characters".into(),
+        });
+    }
+    validate_single_path_component(&cleaned)?;
+    Ok(cleaned)
+}
+
+fn validate_single_path_component(component: &str) -> Result<(), CoreError> {
+    if component.is_empty() || component.starts_with('.') {
+        return Err(CoreError::InvalidInput {
+            message: format!("invalid path component '{component}'"),
+        });
+    }
+    let mut components = Path::new(component).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(CoreError::InvalidInput {
+            message: format!("confined Vault path rejected '{component}'"),
+        }),
+    }
+}
+
+fn derive_slug_from_markdown(markdown: &str) -> String {
+    let title = derive_block_title(markdown);
+    let filtered: String = title
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '\u{200C}')
+        .take(28)
+        .collect();
+    filtered
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .trim_matches('-')
+        .to_string()
+}

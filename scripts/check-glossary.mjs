@@ -1,42 +1,30 @@
 /**
  * Mechanical check for GLOSSARY.md `_Avoid_` terminology violations across
- * frontend (TypeScript/JavaScript), backend (Rust), and E2E test sources.
+ * Rust (`crates/kenarnevis-core`) and Swift (`macos`) source and test files.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const SOURCE_ROOTS = ['frontend/src', 'src-tauri/src', 'src-tauri/tests'];
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.rs']);
+const SOURCE_ROOTS = [
+  'crates/kenarnevis-core/src',
+  'crates/kenarnevis-core/tests',
+  'macos/Sources',
+  'macos/Tests',
+];
+const EXCLUDED_PREFIXES = [
+  'macos/Sources/KenarNevisCoreFFI/',
+  'macos/Sources/KenarNevisCoreBindings/',
+  'macos/Sources/Generated/',
+];
+const SOURCE_EXTENSIONS = new Set(['.rs', '.swift']);
 
-/**
- * Matching policy per `_Avoid_` token:
- * - `skip`: generic English/platform word handled by reviewer judgement (CODING_STANDARDS.md).
- * - `exact-word`: exact-case standalone word only (avoids DOM `document`, `../types/ipc`, `toBeInTheDocument`, etc.).
- * - `exact-subtoken`: exact-case standalone word or CamelCase/UPPER_SNAKE segment (e.g. `IPC`, `TauriIPC`, `IPC_CHANNEL`).
- * - `ci-word`: case-insensitive standalone word (avoids `useMemo`, `repo_root`, `localStorage`).
- * - `ci-subtoken`: case-insensitive standalone word or CamelCase/snake_case sub-token.
- */
 const TOKEN_POLICIES = new Map([
-  // Judgement-call exclusions (documented in CODING_STANDARDS.md)
-  ['entry', 'skip'],
-  ['layout', 'skip'],
-  ['card', 'skip'],
-  ['block', 'skip'],
-  ['panel', 'skip'],
-  ['component', 'skip'],
-  ['Commands', 'skip'],
-  // Exact-case standalone words
-  ['Document', 'exact-word'],
-  ['I18n', 'exact-word'],
-  ['Position', 'exact-word'],
-  // Exact-case sub-token matching
   ['IPC', 'exact-subtoken'],
-  // Case-insensitive sub-token matching for unambiguous single-word synonyms
+  ['Canvas', 'exact-word'],
   ['Dashboard', 'ci-subtoken'],
-  ['Tile', 'ci-subtoken'],
-  ['Shaper', 'ci-subtoken'],
+  ['Widget', 'ci-subtoken'],
 ]);
 
 const STANDALONE_IGNORE_RE = /^\s*(?:\/\/|#|\/\*)\s*glossary-ignore:\s*\S+/;
@@ -70,7 +58,6 @@ function tokenizeWord(word) {
 function resolvePolicy(token) {
   const explicit = TOKEN_POLICIES.get(token);
   if (explicit) return explicit;
-  // Compound PascalCase tokens (2+ uppercase starts, e.g. ParsedMarkdown, BackendAPI, FontStack)
   return /[A-Z].*[A-Z]/.test(token) ? 'ci-subtoken' : 'ci-word';
 }
 
@@ -115,12 +102,6 @@ function wordMatchesCheck(wordToken, check) {
   }
 }
 
-/**
- * Parse canonical terms and their `_Avoid_` token lists from `GLOSSARY.md`.
- *
- * @param {string} markdown
- * @returns {Array<{ term: string, avoid: string[] }>}
- */
 export function parseGlossaryAvoidRules(markdown) {
   const rules = [];
   let currentTerm = null;
@@ -146,14 +127,6 @@ export function parseGlossaryAvoidRules(markdown) {
   return rules;
 }
 
-/**
- * Scan source text for `_Avoid_` token violations.
- *
- * @param {string} content
- * @param {string} filePath
- * @param {Array<{ term: string, avoid: string[] }>} rules
- * @returns {Array<{ file: string, line: number, column: number, token: string, match: string, canonical: string }>}
- */
 export function checkSourceContent(content, filePath, rules) {
   const checks = compileAvoidChecks(rules);
   const lines = content.split(/\r?\n/);
@@ -192,6 +165,9 @@ export function checkSourceContent(content, filePath, rules) {
 
 function isCheckableSourceFile(relPath) {
   const normalized = relPath.split(path.sep).join('/');
+  if (EXCLUDED_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return false;
+  }
   const inRoot = SOURCE_ROOTS.some((root) => normalized.startsWith(`${root}/`));
   if (!inRoot) return false;
   return SOURCE_EXTENSIONS.has(path.extname(normalized));

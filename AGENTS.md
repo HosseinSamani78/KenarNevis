@@ -14,15 +14,15 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at repo root. See `docs/agents/domai
 
 ### Coding standards
 
-Judgement calls (ADR-0004 optimistic UI boundaries, context-dependent glossary terms, Rust assertion messages, contract sync): see `CODING_STANDARDS.md`. Mechanical `GLOSSARY.md` `_Avoid_` enforcement runs via `npm run lint:glossary`.
+Judgement calls (ADR-0002 authoritative Rust core via UniFFI, domain vocabulary, Rust/Swift assertion quality, Vault path confinement): see `CODING_STANDARDS.md`. Mechanical `GLOSSARY.md` `_Avoid_` enforcement runs via `node scripts/check-glossary.mjs`.
 
 ### Testing
 
-Three-layer test seams, macOS/Linux E2E drivers, and CI checks: see `docs/testing-strategy.md`.
+Two native test seams (`cargo test` on `crates/kenarnevis-core` + `swift test` on `macos/`) and macOS CI checks: see `docs/testing-strategy.md`.
 
-### TauriBridge contracts
+### CoreBridge contracts
 
-Rust-to-TypeScript command and event schemas: see `docs/command-schema.md`.
+Rust-to-Swift UniFFI types and methods live in `crates/kenarnevis-core/src/bridge.rs` and compile via `scripts/build-core.sh`.
 
 ### Codebase graph
 

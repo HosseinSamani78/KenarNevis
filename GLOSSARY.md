@@ -1,53 +1,55 @@
 # KenarNevis
 
-A Tauri v2 Rust note-taking application featuring a bento-grid layout, full RTL/Persian support, and markdown editing with GUI font controls.
+A macOS-native screen-edge note utility combining an authoritative Rust core with a SwiftUI interface, two-column Bento organization, and first-class Persian/RTL typography.
 
 ## Language
 
-**Note**:
-A single markdown document with frontmatter metadata, unique identifier, and timestamps. The atomic unit of content in KenarNevis.
-_Avoid_: Document, entry, page, memo
+### Workspace & Storage
+
+**Vault**:
+A user-visible directory on disk holding **Folder** subdirectories of Markdown files alongside hidden workspace metadata.
+_Avoid_: FileStore, Database, NoteRepo
+
+**Folder**:
+A named grouping inside the **Vault** that owns its own **BentoGrid** of **NoteBlock**s.
+_Avoid_: Notebook, FolderCategory, WorkspaceGroup
+
+**NoteBlock**:
+A single Markdown note placed within a **Folder**'s **BentoGrid**, carrying its text content, **BlockSize**, pin state, accent tint, and optional per-note **FontPairing** override.
+_Avoid_: Widget, Memo, StickyNote
+
+### Grid & Editing
 
 **BentoGrid**:
-A responsive grid container that arranges widgets into a mosaic layout. Defines breakpoints, column counts, and gap spacing. The grid recalculates on viewport resize.
-_Avoid_: Dashboard, canvas, board, layout
+A two-column mosaic inside the **EdgeSidebar** that packs a **Folder**'s **NoteBlock**s without overlap while anchoring pinned items at the top.
+_Avoid_: Dashboard, Canvas, MosaicBoard
 
-**Widget**:
-A rectangular region within the BentoGrid displaying a Note or a Note fragment. Has position (row/column), size (row span/column span), and a display type (full-note, preview, pinned-fragment).
-_Avoid_: Tile, card, block, panel, component
+**BlockSize**:
+One of the three discrete footprints a **NoteBlock** occupies in the **BentoGrid**: half-width square (`1x1`), full-width compact (`2x1`), or full-width tall (`2x2`).
+_Avoid_: TileSize, WidgetSpan, Breakpoint
 
-**MarkdownDocument**:
-A parsed representation of a Note's markdown content. Holds the AST, a render cache for the HTML output, and the set of enabled extensions (frontmatter, tables, math, footnotes).
-_Avoid_: ParsedMarkdown, MarkdownAST, RenderedNote
+**GridSlot**:
+A **NoteBlock**'s validated placement (`row`, `col`, `rowSpan`, `colSpan`) within a **Folder**'s two-column **BentoGrid**.
+_Avoid_: GridCoordinates, LayoutRect, WidgetPosition
 
-**FontSettings**:
-A complete typographic configuration pairing a Persian font family with a Latin fallback. Includes size, weight, line height, letter spacing, and an RTL override flag that forces RTL shaping even for mixed-direction runs.
-_Avoid_: TypographyConfig, FontConfig, TypeSettings
+**BlockEditMode**:
+One of the two directly editable presentations of a **NoteBlock**: `Rendered` (rich formatted text whose copy action emits plain text) or `MarkdownFormat` (raw Markdown syntax whose copy action emits raw Markdown).
+_Avoid_: PreviewPane, SplitEditor
 
-**RTLTextEngine**:
-The text shaping pipeline for Persian/Arabic script. Runs the Unicode bidirectional algorithm, substitutes Arabic-Indic numerals, and resolves the font fallback chain (Vazirmatn → Noto Nastaliq → system UI). Operates on Rust side via rustybuzz + harfbuzz.
-_Avoid_: BidiEngine, Shaper, TextLayoutEngine
+### Screen-Edge Shell & Typography
 
-**PersianLocalization**:
-All user-visible strings in Persian, the Jalali (Solar Hijri) calendar implementation, and RTL layout mirroring rules for UI chrome (sidebars, tooltips, menus).
-_Avoid_: I18n, FALocalization, PersianStrings
+**EdgeSidebar**:
+The sliding screen-edge window anchored to the left or right side of the macOS display, summoned via the **OpenBar**, a global shortcut, or the menu bar, and optionally pinned open.
+_Avoid_: AppDrawer, SlideModal
 
-**PersistenceLayer**:
-File-based storage writing Notes as `.md` files with sidecar `.json` files for widget metadata (grid position, size, type). Optional git integration for history.
-_Avoid_: Storage, Database, FileStore, Repo
+**OpenBar**:
+The thin trigger strip resting along the active screen edge that reveals the **EdgeSidebar** when clicked.
+_Avoid_: EdgeTab, PullTab
 
-**TauriBridge**:
-The command/event layer between Rust backend and web frontend. Exposes file I/O, markdown parsing, font loading, and grid mutation operations. Uses Tauri v2's IPC with typed payloads.
-_Avoid_: IPC, Commands, BackendAPI, RustBridge
+**FontPairing**:
+A typographic configuration pairing a primary Persian font family with a Latin fallback family, base point size, line spacing, and writing direction policy applied globally or overridden on a **NoteBlock**.
+_Avoid_: FontStack, TypographyConfig
 
-**GridCoordinates**:
-A widget's position and extent within the BentoGrid: `rowStart`, `colStart`, `rowSpan`, `colSpan`. All values are 1-based and relative to the current breakpoint's column count.
-_Avoid_: Position, LayoutRect, GridPosition
-
-**Breakpoint**:
-A named viewport width threshold (mobile, tablet, desktop, wide) that changes the BentoGrid's column count and allowed widget sizes. Widgets can have per-breakpoint overrides.
-_Avoid_: MediaQuery, ViewportSize, ResponsiveTier
-
-**FontFallbackChain**:
-An ordered list of font families for a given script. The engine attempts each in sequence until a glyph is found. For Persian: Vazirmatn, Noto Nastaliq Urdu, Noto Sans Arabic, system UI.
-_Avoid_: FontStack, FontList, FallbackFonts
+**CoreBridge**:
+The typed FFI seam connecting the authoritative Rust domain crate to the macOS Swift shell.
+_Avoid_: TauriBridge, BackendAPI, IPC

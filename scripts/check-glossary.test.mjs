@@ -8,106 +8,91 @@ describe('parseGlossaryAvoidRules', () => {
 
 ## Language
 
-**Note**:
-A single markdown document.
-_Avoid_: Document, entry, page, memo
+**NoteBlock**:
+A single Markdown note placed within a BentoGrid.
+_Avoid_: Widget, Memo, StickyNote
 
-**TauriBridge**:
-The command/event layer.
-_Avoid_: IPC, Commands, BackendAPI, RustBridge
+**CoreBridge**:
+The typed FFI seam.
+_Avoid_: TauriBridge, BackendAPI, IPC
 `;
 
     assert.deepEqual(parseGlossaryAvoidRules(sample), [
-      { term: 'Note', avoid: ['Document', 'entry', 'page', 'memo'] },
-      { term: 'TauriBridge', avoid: ['IPC', 'Commands', 'BackendAPI', 'RustBridge'] },
+      { term: 'NoteBlock', avoid: ['Widget', 'Memo', 'StickyNote'] },
+      { term: 'CoreBridge', avoid: ['TauriBridge', 'BackendAPI', 'IPC'] },
     ]);
   });
 });
 
 describe('checkSourceContent', () => {
   const rules = parseGlossaryAvoidRules(`
-**Note**:
-_Avoid_: Document, entry, page, memo
+**Vault**:
+_Avoid_: FileStore, Database, NoteRepo
+
+**NoteBlock**:
+_Avoid_: Widget, Memo, StickyNote
 
 **BentoGrid**:
-_Avoid_: Dashboard, canvas, board, layout
+_Avoid_: Dashboard, Canvas, MosaicBoard
 
-**Widget**:
-_Avoid_: Tile, card, block, panel, component
+**BlockEditMode**:
+_Avoid_: PreviewPane, SplitEditor
 
-**MarkdownDocument**:
-_Avoid_: ParsedMarkdown, MarkdownAST, RenderedNote
+**FontPairing**:
+_Avoid_: FontStack, TypographyConfig
 
-**PersianLocalization**:
-_Avoid_: I18n, FALocalization, PersianStrings
-
-**PersistenceLayer**:
-_Avoid_: Storage, Database, FileStore, Repo
-
-**TauriBridge**:
-_Avoid_: IPC, Commands, BackendAPI, RustBridge
-
-**GridCoordinates**:
-_Avoid_: Position, LayoutRect, GridPosition
+**CoreBridge**:
+_Avoid_: TauriBridge, BackendAPI, IPC
 `);
 
-  it('flags avoided domain synonyms in comments, strings, and identifiers', () => {
+  it('flags avoided domain synonyms in Rust and Swift identifiers and comments', () => {
     const source = [
-      "// Rapidly fire updates before the first IPC round-trip finishes.",
-      "export interface DashboardViewProps {",
-      "  tiles: NoteTile[];",
-      "  parsed_markdown: string;",
-      "}",
-      "const api = new BackendAPI();",
+      '// Rapidly fire updates across IPC.',
+      'struct DashboardView {',
+      '    let items: [NoteWidget]',
+      '    let editor: SplitEditorState',
+      '}',
+      'let bridge = TauriBridge()',
     ].join('\n');
 
-    const violations = checkSourceContent(source, 'frontend/src/Example.tsx', rules);
+    const violations = checkSourceContent(source, 'macos/Sources/Example.swift', rules);
     assert.deepEqual(
       violations.map((v) => ({ line: v.line, token: v.token, canonical: v.canonical })),
       [
-        { line: 1, token: 'IPC', canonical: 'TauriBridge' },
+        { line: 1, token: 'IPC', canonical: 'CoreBridge' },
         { line: 2, token: 'Dashboard', canonical: 'BentoGrid' },
-        { line: 3, token: 'Tile', canonical: 'Widget' },
-        { line: 4, token: 'ParsedMarkdown', canonical: 'MarkdownDocument' },
-        { line: 6, token: 'BackendAPI', canonical: 'TauriBridge' },
+        { line: 3, token: 'Widget', canonical: 'NoteBlock' },
+        { line: 4, token: 'SplitEditor', canonical: 'BlockEditMode' },
+        { line: 6, token: 'TauriBridge', canonical: 'CoreBridge' },
       ],
     );
   });
 
-  it('avoids false positives on DOM, stdlib, canonical types, and context-dependent UI words', () => {
+  it('allows canonical v1 vocabulary and normal Swift/Rust platform identifiers', () => {
     const source = [
-      "import type { GridLayout } from '../types/ipc';",
-      "import { I18nProvider } from './i18n/context';",
-      "const memoized = useMemo(() => document.documentElement.dir, []);",
-      "const pos = { position: null, localStorageKey: 'k' };",
-      "// ===== Note Commands =====",
-      "const entry = widgets_lock.entry(id);",
-      "const repo_root = path.join(dir, 'repo_root');",
-      "<section className=\"settings-panel widget-card\">block component</section>",
+      'struct NoteBlockView {',
+      '    let mode: BlockEditMode',
+      '    let pairing: FontPairing',
+      '    let logger = Logger(subsystem: "com.hsforhermes.kenarnevis", category: "vault")',
+      '}',
     ].join('\n');
 
-    const violations = checkSourceContent(source, 'frontend/src/Clean.tsx', rules);
+    const violations = checkSourceContent(source, 'macos/Sources/Clean.swift', rules);
     assert.deepEqual(violations, []);
   });
 
   it('respects inline and standalone previous-line glossary-ignore suppressions with a reason', () => {
     const source = [
-      "const raw = getIPC(); // glossary-ignore: testing raw Tauri API",
-      "const nextLineStillChecked = new BackendAPI();",
-      "// glossary-ignore: external library type name",
-      "type ExternalDashboard = Record<string, unknown>;",
-      "// glossary-ignore",
-      "const canvas = getLayout();",
+      'let legacy = getIPC() // glossary-ignore: legacy migration test fixture',
+      'let bad = TauriBridge()',
+      '// glossary-ignore: Apple API collision',
+      'typealias ExternalWidget = AnyObject',
     ].join('\n');
 
-    const violations = checkSourceContent(source, 'frontend/src/Suppressed.tsx', rules);
+    const violations = checkSourceContent(source, 'macos/Sources/Suppressed.swift', rules);
     assert.deepEqual(
       violations.map((v) => ({ line: v.line, token: v.token })),
-      [
-        { line: 2, token: 'BackendAPI' },
-        { line: 6, token: 'canvas' },
-      ],
+      [{ line: 2, token: 'TauriBridge' }],
     );
   });
 });
-
