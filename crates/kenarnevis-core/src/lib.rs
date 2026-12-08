@@ -1,4 +1,3 @@
-pub mod bento;
 pub mod bridge;
 pub mod localization;
 pub mod markdown;

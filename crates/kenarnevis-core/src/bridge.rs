@@ -1,8 +1,8 @@
 use crate::localization::apply_numeral_kind;
 use crate::markdown::{detect_first_strong_direction, strip_markdown_to_plain_text};
 use crate::models::{
-    AccentTint, AppSettings, BlockEditMode, BlockFontOverride, BlockSize, CoreError,
-    FolderSortOrder, NumeralKind, WorkspaceSnapshot, WritingDirection,
+    AccentTint, AppSettings, BlockEditMode, BlockFontOverride, CoreError, FolderSortOrder,
+    NumeralKind, WorkspaceSnapshot, WritingDirection,
 };
 use crate::vault::WorkspaceState;
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ pub fn format_numerals(text: String, kind: NumeralKind) -> String {
     apply_numeral_kind(&text, kind)
 }
 
-/// Authoritative CoreBridge engine managing Vault persistence, Folders, and 2-column BentoGrid state.
+/// Authoritative CoreBridge engine managing Vault persistence, Folders, and single-column NoteBlock state.
 #[derive(uniffi::Object)]
 pub struct KenarNevisEngine {
     state: RwLock<WorkspaceState>,
@@ -135,12 +135,11 @@ impl KenarNevisEngine {
         &self,
         folder_id: Option<String>,
         initial_markdown: String,
-        size: BlockSize,
     ) -> Result<WorkspaceSnapshot, CoreError> {
         self.state
             .write()
             .expect("KenarNevisEngine lock poisoned")
-            .create_block(folder_id.as_deref(), &initial_markdown, size)
+            .create_block(folder_id.as_deref(), &initial_markdown)
     }
 
     pub fn update_block_markdown(
@@ -163,24 +162,6 @@ impl KenarNevisEngine {
             .write()
             .expect("KenarNevisEngine lock poisoned")
             .toggle_block_checklist_line(&block_id, line_index)
-    }
-
-    pub fn cycle_block_size(&self, block_id: String) -> Result<WorkspaceSnapshot, CoreError> {
-        self.state
-            .write()
-            .expect("KenarNevisEngine lock poisoned")
-            .cycle_block_size(&block_id)
-    }
-
-    pub fn set_block_size(
-        &self,
-        block_id: String,
-        size: BlockSize,
-    ) -> Result<WorkspaceSnapshot, CoreError> {
-        self.state
-            .write()
-            .expect("KenarNevisEngine lock poisoned")
-            .set_block_size(&block_id, size)
     }
 
     pub fn set_block_edit_mode(

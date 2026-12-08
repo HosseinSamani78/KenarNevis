@@ -18,74 +18,6 @@ fn default_edge_hover_reveal() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum BlockSize {
-    #[default]
-    CompactSquare,
-    WideCompact,
-    WideTall,
-}
-
-impl BlockSize {
-    pub fn col_span(self) -> u32 {
-        match self {
-            BlockSize::CompactSquare => 1,
-            BlockSize::WideCompact | BlockSize::WideTall => 2,
-        }
-    }
-
-    pub fn row_span(self) -> u32 {
-        match self {
-            BlockSize::CompactSquare | BlockSize::WideCompact => 1,
-            BlockSize::WideTall => 2,
-        }
-    }
-
-    pub fn cycle_next(self) -> Self {
-        match self {
-            BlockSize::CompactSquare => BlockSize::WideCompact,
-            BlockSize::WideCompact => BlockSize::WideTall,
-            BlockSize::WideTall => BlockSize::CompactSquare,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            BlockSize::CompactSquare => "1×1",
-            BlockSize::WideCompact => "2×1",
-            BlockSize::WideTall => "2×2",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record, Default)]
-pub struct GridSlot {
-    pub row: u32,
-    pub col: u32,
-    pub row_span: u32,
-    pub col_span: u32,
-}
-
-impl GridSlot {
-    pub fn new(row: u32, col: u32, row_span: u32, col_span: u32) -> Self {
-        Self {
-            row,
-            col,
-            row_span,
-            col_span,
-        }
-    }
-
-    pub fn overlaps(&self, other: &GridSlot) -> bool {
-        let row_overlap =
-            self.row < other.row + other.row_span && self.row + self.row_span > other.row;
-        let col_overlap =
-            self.col < other.col + other.col_span && self.col + self.col_span > other.col;
-        row_overlap && col_overlap
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum, Default)]
-#[serde(rename_all = "snake_case")]
 pub enum BlockEditMode {
     #[default]
     Rendered,
@@ -105,12 +37,20 @@ impl BlockEditMode {
 #[serde(rename_all = "snake_case")]
 pub enum AccentTint {
     #[default]
-    Neutral,
-    Amber,
-    Sage,
-    Sky,
-    Rose,
-    Violet,
+    #[serde(alias = "neutral")]
+    None,
+    #[serde(alias = "sky")]
+    Blue,
+    #[serde(alias = "rose")]
+    Pink,
+    #[serde(alias = "sage")]
+    Green,
+    Yellow,
+    #[serde(alias = "violet")]
+    Purple,
+    #[serde(alias = "amber")]
+    Orange,
+    Gray,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum, Default)]
@@ -168,8 +108,8 @@ impl Default for FontPairing {
         Self {
             persian_family: "Vazirmatn".to_string(),
             latin_family: "SF Pro Text".to_string(),
-            font_size: 13.5,
-            line_spacing: 5.0,
+            font_size: 14.5,
+            line_spacing: 5.5,
             writing_direction: WritingDirection::Auto,
         }
     }
@@ -289,8 +229,7 @@ pub struct NoteBlock {
     pub title: String,
     pub markdown: String,
     pub plain_text: String,
-    pub size: BlockSize,
-    pub slot: GridSlot,
+    pub order_index: u32,
     pub pinned: bool,
     pub tint: AccentTint,
     pub edit_mode: BlockEditMode,
@@ -319,7 +258,6 @@ pub struct LocalizedStrings {
     pub copy_markdown_label: String,
     pub pin_label: String,
     pub unpin_label: String,
-    pub resize_label: String,
     pub delete_label: String,
     pub empty_folder_title: String,
     pub empty_folder_hint: String,
@@ -371,7 +309,6 @@ pub struct WorkspaceSnapshot {
     pub active_folder_id: String,
     pub search_query: String,
     pub blocks: Vec<NoteBlock>,
-    pub grid_row_count: u32,
     pub strings: LocalizedStrings,
 }
 

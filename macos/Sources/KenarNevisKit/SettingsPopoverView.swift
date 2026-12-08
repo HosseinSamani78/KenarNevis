@@ -16,7 +16,7 @@ public struct SettingsPopoverView: View {
 
         VStack(alignment: .leading, spacing: 12) {
             Text(strings.settingsLabel)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: KenarTypographyMetrics.settingsHeadingFontSize, weight: .semibold))
 
             // Screen Edge & OpenBar
             GroupBox {
@@ -145,7 +145,7 @@ public struct SettingsPopoverView: View {
 
                     HStack {
                         Text(strings.settingsFontSizeLabel)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
                         Slider(
                             value: Binding(
                                 get: { Double(settings.fontPairing.fontSize) },
@@ -160,7 +160,7 @@ public struct SettingsPopoverView: View {
 
                     HStack {
                         Text(strings.settingsLineSpacingLabel)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
                         Slider(
                             value: Binding(
                                 get: { Double(settings.fontPairing.lineSpacing) },
@@ -180,9 +180,9 @@ public struct SettingsPopoverView: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(strings.settingsVaultLabel)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize, weight: .medium))
                     Text(settings.vaultPath)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: KenarTypographyMetrics.settingsCaptionFontSize, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -198,9 +198,9 @@ public struct SettingsPopoverView: View {
                 .controlSize(.small)
             }
         }
-        .font(.system(size: 12))
+        .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
         .padding(14)
-        .frame(width: 326)
+        .frame(width: 340)
         .environment(\.layoutDirection, store.uiLayoutDirection)
     }
 

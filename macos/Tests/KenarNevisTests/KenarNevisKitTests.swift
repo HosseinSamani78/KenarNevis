@@ -15,7 +15,7 @@ final class KenarNevisKitTests: XCTestCase {
         return (root, config.path, vault.path)
     }
 
-    func testWorkspaceStoreBentoPackingAndVaultPersistenceAcrossRestart() throws {
+    func testWorkspaceStoreSingleColumnOrderAndVaultPersistenceAcrossRestart() throws {
         let dirs = try makeIsolatedDirs()
         defer { try? FileManager.default.removeItem(at: dirs.root) }
 
@@ -27,26 +27,32 @@ final class KenarNevisKitTests: XCTestCase {
         XCTAssertEqual(store.snapshot.blocks.count, 0)
 
         let idA = try XCTUnwrap(
-            store.createBlock(initialMarkdown: "# یادداشت الف\n- [ ] وظیفه اول", size: .compactSquare)
+            store.createBlock(initialMarkdown: "# یادداشت الف\n- [ ] وظیفه اول")
         )
         let idB = try XCTUnwrap(
-            store.createBlock(initialMarkdown: "**Note B**", size: .compactSquare)
+            store.createBlock(initialMarkdown: "**Note B**")
         )
 
-        XCTAssertEqual(store.snapshot.blocks.count, 2)
-        XCTAssertEqual(store.snapshot.gridRowCount, 1, "two 1x1 blocks share row 0")
-        XCTAssertEqual(store.snapshot.blocks[0].slot, GridSlot(row: 0, col: 0, rowSpan: 1, colSpan: 1))
-        XCTAssertEqual(store.snapshot.blocks[1].slot, GridSlot(row: 0, col: 1, rowSpan: 1, colSpan: 1))
+        XCTAssertEqual(store.snapshot.blocks.count, 2, "two created blocks should be present")
+        XCTAssertEqual(store.snapshot.blocks[0].id, idB, "newest unpinned block should appear first")
+        XCTAssertEqual(store.snapshot.blocks[0].orderIndex, 0, "first block must have orderIndex 0")
+        XCTAssertEqual(store.snapshot.blocks[1].id, idA, "earlier unpinned block should shift to index 1")
+        XCTAssertEqual(store.snapshot.blocks[1].orderIndex, 1, "second block must have orderIndex 1")
 
-        // Toggle checklist & pin idA so it floats ahead of idB, then cycle idA to 2x1.
+        // Toggle checklist, pin idA so it floats ahead of idB, and set Pink tint.
         store.toggleChecklistLine(idA, lineIndex: 1)
         store.toggleBlockPin(idA)
-        store.cycleBlockSize(idA)
+        store.setBlockTint(idA, tint: .pink)
 
-        XCTAssertEqual(store.snapshot.blocks[0].id, idA)
-        XCTAssertEqual(store.snapshot.blocks[0].size, .wideCompact)
-        XCTAssertTrue(store.snapshot.blocks[0].markdown.contains("- [x] وظیفه اول"))
-        XCTAssertEqual(store.snapshot.blocks[1].id, idB)
+        XCTAssertEqual(store.snapshot.blocks[0].id, idA, "pinned block must float to index 0")
+        XCTAssertEqual(store.snapshot.blocks[0].orderIndex, 0, "pinned block must have orderIndex 0")
+        XCTAssertEqual(store.snapshot.blocks[0].tint, .pink, "pinned block must retain Pink tint")
+        XCTAssertTrue(
+            store.snapshot.blocks[0].markdown.contains("- [x] وظیفه اول"),
+            "toggled checklist item must persist as checked"
+        )
+        XCTAssertEqual(store.snapshot.blocks[1].id, idB, "unpinned block must follow pinned block")
+        XCTAssertEqual(store.snapshot.blocks[1].orderIndex, 1, "unpinned block must have orderIndex 1")
 
         // Reopen WorkspaceStore from same config/vault directories.
         let reopened = try WorkspaceStore(
@@ -54,9 +60,10 @@ final class KenarNevisKitTests: XCTestCase {
             vaultOverride: nil,
             seedIfEmpty: false
         )
-        XCTAssertEqual(reopened.snapshot.blocks.count, 2)
-        XCTAssertEqual(reopened.snapshot.blocks[0].id, idA)
-        XCTAssertTrue(reopened.snapshot.blocks[0].pinned)
+        XCTAssertEqual(reopened.snapshot.blocks.count, 2, "reopened vault must restore both blocks")
+        XCTAssertEqual(reopened.snapshot.blocks[0].id, idA, "pinned block order must persist across restart")
+        XCTAssertEqual(reopened.snapshot.blocks[0].tint, .pink, "Pink tint must persist across restart")
+        XCTAssertTrue(reopened.snapshot.blocks[0].pinned, "pinned state must persist across restart")
     }
 
     func testDualModePasteboardCopiesPlainTextInRenderedAndRawInMarkdownFormat() throws {

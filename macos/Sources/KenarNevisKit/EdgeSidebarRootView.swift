@@ -231,7 +231,7 @@ public struct EdgeSidebarRootView: View {
                     )
             }
 
-            BentoGridView(store: store)
+            FolderView(store: store)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

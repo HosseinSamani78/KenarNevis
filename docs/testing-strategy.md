@@ -8,7 +8,7 @@ KenarNevis verifies behavior across two native seams on macOS: the authoritative
 
 **What to cover:**
 - **Vault & Folder persistence:** Creating/renaming/deleting **Folder**s, atomic `.md` + optional frontmatter read/write inside user-visible directories, `.kenarnevis/layout.json` round-trips, path traversal rejection, and external `.md` file discovery.
-- **Two-column BentoGrid packing:** Collision-free **GridSlot** placement for `1x1`, `2x1`, and `2x2` **BlockSize**s, pinned-first ordering, reorder/resize repacking, and zero overlaps across arbitrary sequences.
+- **Single-column NoteBlock stack ordering:** Pinned-first ordering, manual drag-reorder clamping (unpinned blocks never cross above pinned blocks), 8-tint palette persistence and legacy tint migration, and default `14.5pt` typography settings.
 - **Markdown & plain-text codec:** Stripping Markdown syntax (`#`, `**`, `*`, `` ` ``, fenced blocks, `- [ ]`, `[label](url)`) cleanly for `Rendered` mode plain-text clipboard export, interactive checklist toggling by line/item index, and lossless content persistence.
 - **Localization & Settings:** `fa`/`en` Fluent strings, Jalali calendar formatting, Persian (`۰–۹`) numeral conversion, and schema-versioned `settings.json` migration.
 
@@ -22,7 +22,7 @@ cargo test --manifest-path crates/kenarnevis-core/Cargo.toml
 **Where:** `macos/Tests/KenarNevisTests/`.
 
 **What to cover:**
-- **`CoreBridge` FFI integration:** Creating an isolated temporary `Vault` from Swift, creating **Folder**s and **NoteBlock**s, resizing/reordering in the two-column **BentoGrid**, and reloading across engine restarts.
+- **`CoreBridge` FFI integration:** Creating an isolated temporary `Vault` from Swift, creating **Folder**s and **NoteBlock**s, pinning/reordering/tinting in the single-column Folder View stack, and reloading across engine restarts.
 - **Dual-editable `DualModeTextView` & Pasteboard contract:**
   - Both `Rendered` and `MarkdownFormat` **BlockEditMode**s accept live text edits and synchronize back to the underlying Markdown string.
   - Copying (`⌘C` / pasteboard helper) in `Rendered` mode writes stripped plain text to `NSPasteboard`.

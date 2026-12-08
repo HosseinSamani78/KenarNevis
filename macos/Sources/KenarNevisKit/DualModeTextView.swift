@@ -170,6 +170,24 @@ public final class DualModeNSTextView: NSTextView {
     }
 }
 
+/// `NSScrollView` subclass that forwards scroll-wheel events to the outer Folder View stack
+/// whenever internal card scrolling is disabled (unfocused or non-overflowing cards).
+public final class NonCapturingScrollView: NSScrollView {
+    public var isInternalScrollEnabled: Bool = false {
+        didSet {
+            hasVerticalScroller = isInternalScrollEnabled
+        }
+    }
+
+    public override func scrollWheel(with event: NSEvent) {
+        if isInternalScrollEnabled {
+            super.scrollWheel(with: event)
+        } else {
+            nextResponder?.scrollWheel(with: event)
+        }
+    }
+}
+
 /// Applies non-destructive typography, RTL/LTR paragraph direction, and hidden-syntax styling
 /// (`Rendered` mode) vs visible syntax styling (`MarkdownFormat` mode) onto `NSTextStorage`.
 @MainActor
@@ -184,17 +202,28 @@ public enum DualModeMarkdownStyler {
         mode: BlockEditMode,
         pairing: FontPairing,
         blockOverride: BlockFontOverride?,
-        effectiveDirection: WritingDirection
+        effectiveDirection: WritingDirection,
+        tint: AccentTint = .none,
+        isDarkMode: Bool = false
     ) {
         guard let storage = textView.textStorage else { return }
         let fullText = storage.string
         let fullNS = fullText as NSString
         let fullRange = NSRange(location: 0, length: fullNS.length)
 
+        let baseSize = CGFloat(blockOverride?.fontSize ?? pairing.fontSize)
+        let titleScale = (baseSize + KenarTypographyMetrics.titleSizeDelta) / max(1.0, baseSize)
         let baseFont = FontCascadeManager.shared.cascadedFont(
             pairing: pairing,
             blockOverride: blockOverride
         )
+        let titleFont = FontCascadeManager.shared.cascadedFont(
+            pairing: pairing,
+            blockOverride: blockOverride,
+            sizeScale: titleScale,
+            bold: true
+        )
+        let titleColor = KenarPalette.titleNSColor(for: tint, isDarkMode: isDarkMode)
         let boldFont = FontCascadeManager.shared.cascadedFont(
             pairing: pairing,
             blockOverride: blockOverride,
@@ -226,6 +255,7 @@ public enum DualModeMarkdownStyler {
         }
 
         var inCodeFence = false
+        var styledFirstLine = false
         var cursor = 0
         let lines = fullText.components(separatedBy: "\n")
 
@@ -240,7 +270,7 @@ public enum DualModeMarkdownStyler {
 
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = CGFloat(pairing.lineSpacing)
-            paragraph.paragraphSpacing = 3
+            paragraph.paragraphSpacing = KenarTypographyMetrics.paragraphSpacing
 
             let lineDir: WritingDirection = if inCodeFence || isFenceDelimiter {
                 .leftToRight
@@ -290,8 +320,31 @@ public enum DualModeMarkdownStyler {
                 continue
             }
 
-            // Headings (`# `, `## `, `### `)
-            if let (prefixLen, scale) = headingPrefix(for: line) {
+            // First non-empty line acts as the 16pt semibold tinted card title (spec §5.2).
+            let isTitleLine = !styledFirstLine && !trimmed.isEmpty
+            if isTitleLine {
+                styledFirstLine = true
+                storage.addAttributes(
+                    [
+                        .font: titleFont,
+                        .foregroundColor: titleColor,
+                    ],
+                    range: lineRange
+                )
+                if let (prefixLen, _) = headingPrefix(for: line) {
+                    let prefixRange = NSRange(location: lineRange.location, length: prefixLen)
+                    if mode == .rendered {
+                        hideRange(prefixRange, in: storage, hiddenFont: hiddenSyntaxFont)
+                    } else {
+                        storage.addAttribute(
+                            .foregroundColor,
+                            value: NSColor.tertiaryLabelColor,
+                            range: prefixRange
+                        )
+                    }
+                }
+            } else if let (prefixLen, scale) = headingPrefix(for: line) {
+                // Subsequent Headings (`# `, `## `, `### `)
                 let headingFont = FontCascadeManager.shared.cascadedFont(
                     pairing: pairing,
                     blockOverride: blockOverride,
@@ -364,7 +417,9 @@ public enum DualModeMarkdownStyler {
                 hiddenFont: hiddenSyntaxFont,
                 storage: storage
             ) { contentRange in
-                storage.addAttribute(.font, value: boldFont, range: contentRange)
+                if !isTitleLine {
+                    storage.addAttribute(.font, value: boldFont, range: contentRange)
+                }
             }
 
             applyInlineMatches(
@@ -411,6 +466,7 @@ public enum DualModeMarkdownStyler {
 
         let defaultPara = NSMutableParagraphStyle()
         defaultPara.lineSpacing = CGFloat(pairing.lineSpacing)
+        defaultPara.paragraphSpacing = KenarTypographyMetrics.paragraphSpacing
         if effectiveDirection == .rightToLeft {
             defaultPara.baseWritingDirection = .rightToLeft
             defaultPara.alignment = .right
@@ -501,8 +557,13 @@ public struct DualModeTextView: NSViewRepresentable {
     public let globalPairing: FontPairing
     public let blockOverride: BlockFontOverride?
     public let effectiveDirection: WritingDirection
+    public let tint: AccentTint
+    public let isDarkMode: Bool
     public let isBlockFocused: Bool
+    public let isOverflowing: Bool
+    public let availableWidth: CGFloat
     public let shouldAcquireFirstResponder: Bool
+    public let onIntrinsicHeightChanged: (CGFloat) -> Void
     public let onFocusAcquired: () -> Void
     public let onFocusEnded: () -> Void
     public let onEditorFocusConsumed: () -> Void
@@ -515,8 +576,13 @@ public struct DualModeTextView: NSViewRepresentable {
         globalPairing: FontPairing,
         blockOverride: BlockFontOverride?,
         effectiveDirection: WritingDirection,
+        tint: AccentTint = .none,
+        isDarkMode: Bool = false,
         isBlockFocused: Bool,
+        isOverflowing: Bool = false,
+        availableWidth: CGFloat = 260,
         shouldAcquireFirstResponder: Bool = false,
+        onIntrinsicHeightChanged: @escaping (CGFloat) -> Void = { _ in },
         onFocusAcquired: @escaping () -> Void,
         onFocusEnded: @escaping () -> Void = {},
         onEditorFocusConsumed: @escaping () -> Void = {},
@@ -528,8 +594,13 @@ public struct DualModeTextView: NSViewRepresentable {
         self.globalPairing = globalPairing
         self.blockOverride = blockOverride
         self.effectiveDirection = effectiveDirection
+        self.tint = tint
+        self.isDarkMode = isDarkMode
         self.isBlockFocused = isBlockFocused
+        self.isOverflowing = isOverflowing
+        self.availableWidth = availableWidth
         self.shouldAcquireFirstResponder = shouldAcquireFirstResponder
+        self.onIntrinsicHeightChanged = onIntrinsicHeightChanged
         self.onFocusAcquired = onFocusAcquired
         self.onFocusEnded = onFocusEnded
         self.onEditorFocusConsumed = onEditorFocusConsumed
@@ -541,10 +612,10 @@ public struct DualModeTextView: NSViewRepresentable {
         Coordinator(parent: self)
     }
 
-    public func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+    public func makeNSView(context: Context) -> NonCapturingScrollView {
+        let scrollView = NonCapturingScrollView()
         scrollView.drawsBackground = false
-        scrollView.hasVerticalScroller = true
+        scrollView.isInternalScrollEnabled = isBlockFocused && isOverflowing
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
 
@@ -560,9 +631,13 @@ public struct DualModeTextView: NSViewRepresentable {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.textContainerInset = NSSize(width: 2, height: 2)
+        textView.textContainerInset = NSSize(width: 0, height: 0)
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.lineFragmentPadding = 2
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.containerSize = NSSize(
+            width: max(40, availableWidth),
+            height: .greatestFiniteMagnitude
+        )
 
         textView.editMode = editMode
         textView.onFocusAcquired = onFocusAcquired
@@ -574,24 +649,35 @@ public struct DualModeTextView: NSViewRepresentable {
             mode: editMode,
             pairing: globalPairing,
             blockOverride: blockOverride,
-            effectiveDirection: effectiveDirection
+            effectiveDirection: effectiveDirection,
+            tint: tint,
+            isDarkMode: isDarkMode
         )
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.lastAppliedSignature = styleSignature
+        context.coordinator.lastMeasuredWidth = availableWidth
+        context.coordinator.reportIntrinsicHeight(for: textView, width: availableWidth, async: true)
         return scrollView
     }
 
-    public func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    public func updateNSView(_ scrollView: NonCapturingScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView else { return }
+
+        scrollView.isInternalScrollEnabled = isBlockFocused && isOverflowing
+        if !isOverflowing && scrollView.contentView.bounds.origin != .zero {
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
 
         textView.editMode = editMode
         textView.onFocusAcquired = onFocusAcquired
         textView.onToggleChecklistLine = onToggleChecklistLine
 
         var needsRestyle = context.coordinator.lastAppliedSignature != styleSignature
+        let widthChanged = abs(context.coordinator.lastMeasuredWidth - availableWidth) > 0.5
 
         // Avoid clobbering active IME/marked-text composition during Persian/CJK typing.
         if !textView.hasMarkedText() && textView.string != markdown {
@@ -610,9 +696,16 @@ public struct DualModeTextView: NSViewRepresentable {
                 mode: editMode,
                 pairing: globalPairing,
                 blockOverride: blockOverride,
-                effectiveDirection: effectiveDirection
+                effectiveDirection: effectiveDirection,
+                tint: tint,
+                isDarkMode: isDarkMode
             )
             context.coordinator.lastAppliedSignature = styleSignature
+        }
+
+        if needsRestyle || widthChanged {
+            context.coordinator.lastMeasuredWidth = availableWidth
+            context.coordinator.reportIntrinsicHeight(for: textView, width: availableWidth, async: true)
         }
 
         if shouldAcquireFirstResponder, let window = textView.window {
@@ -627,7 +720,7 @@ public struct DualModeTextView: NSViewRepresentable {
     }
 
     private var styleSignature: String {
-        "\(editMode)|\(globalPairing.persianFamily)|\(globalPairing.latinFamily)|\(globalPairing.fontSize)|\(globalPairing.lineSpacing)|\(globalPairing.writingDirection)|\(String(describing: blockOverride))|\(effectiveDirection)"
+        "\(editMode)|\(globalPairing.persianFamily)|\(globalPairing.latinFamily)|\(globalPairing.fontSize)|\(globalPairing.lineSpacing)|\(globalPairing.writingDirection)|\(String(describing: blockOverride))|\(effectiveDirection)|\(tint)|\(isDarkMode)"
     }
 
     @MainActor
@@ -636,9 +729,39 @@ public struct DualModeTextView: NSViewRepresentable {
         weak var textView: DualModeNSTextView?
         var isProgrammaticUpdate = false
         var lastAppliedSignature = ""
+        var lastMeasuredWidth: CGFloat = 0
+        var lastReportedHeight: CGFloat = -1
 
         init(parent: DualModeTextView) {
             self.parent = parent
+        }
+
+        func reportIntrinsicHeight(for textView: DualModeNSTextView, width: CGFloat, async: Bool) {
+            guard let layoutManager = textView.layoutManager,
+                  let textContainer = textView.textContainer
+            else {
+                return
+            }
+            let targetWidth = max(40, width)
+            if abs(textContainer.containerSize.width - targetWidth) > 0.5 {
+                textContainer.containerSize = NSSize(
+                    width: targetWidth,
+                    height: .greatestFiniteMagnitude
+                )
+            }
+            layoutManager.ensureLayout(for: textContainer)
+            let usedRect = layoutManager.usedRect(for: textContainer)
+            let measured = ceil(usedRect.height + textView.textContainerInset.height * 2)
+            guard abs(measured - lastReportedHeight) > 0.5 else { return }
+            lastReportedHeight = measured
+            let callback = parent.onIntrinsicHeightChanged
+            if async {
+                DispatchQueue.main.async {
+                    callback(measured)
+                }
+            } else {
+                callback(measured)
+            }
         }
 
         public func textDidBeginEditing(_ notification: Notification) {
@@ -660,11 +783,14 @@ public struct DualModeTextView: NSViewRepresentable {
                     mode: parent.editMode,
                     pairing: parent.globalPairing,
                     blockOverride: parent.blockOverride,
-                    effectiveDirection: parent.effectiveDirection
+                    effectiveDirection: parent.effectiveDirection,
+                    tint: parent.tint,
+                    isDarkMode: parent.isDarkMode
                 )
                 if savedSelection.location + savedSelection.length <= (updated as NSString).length {
                     textView.setSelectedRange(savedSelection)
                 }
+                reportIntrinsicHeight(for: textView, width: parent.availableWidth, async: false)
             }
         }
     }

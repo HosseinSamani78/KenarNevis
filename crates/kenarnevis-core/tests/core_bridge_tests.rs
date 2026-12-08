@@ -1,13 +1,13 @@
 use kenarnevis_core::{
-    AccentTint, BlockEditMode, BlockFontOverride, BlockSize, CalendarKind, EdgeSide,
-    FolderSortOrder, GridSlot, KenarNevisEngine, NumeralKind, UiLocale, WritingDirection,
-    detect_writing_direction, format_numerals, markdown_to_plain_text,
+    AccentTint, BlockEditMode, BlockFontOverride, CalendarKind, EdgeSide, FolderSortOrder,
+    KenarNevisEngine, NumeralKind, UiLocale, WritingDirection, detect_writing_direction,
+    format_numerals, markdown_to_plain_text,
 };
 use std::fs;
 use tempfile::tempdir;
 
 #[test]
-fn test_vault_folder_and_bento_roundtrip_across_reopen() {
+fn test_vault_folder_and_single_column_stack_roundtrip_across_reopen() {
     let dir = tempdir().expect("create temp root");
     let config_dir = dir.path().join("config");
     let vault_dir = dir.path().join("vault");
@@ -24,51 +24,77 @@ fn test_vault_folder_and_bento_roundtrip_across_reopen() {
     assert_eq!(snap0.blocks.len(), 0, "unseeded vault starts empty");
 
     let snap1 = engine
-        .create_block(
-            None,
-            "# یادداشت اول\n- [ ] خرید کتاب".into(),
-            BlockSize::CompactSquare,
-        )
-        .expect("create first 1x1 block");
+        .create_block(None, "# یادداشت اول\n- [ ] خرید کتاب".into())
+        .expect("create first block");
     let first_id = snap1.blocks[0].id.clone();
 
     let snap2 = engine
         .create_block(
             None,
             "**Second note** with [link](https://example.com)".into(),
-            BlockSize::CompactSquare,
         )
-        .expect("create second 1x1 block");
+        .expect("create second block");
     let second_id = snap2.blocks[0].id.clone();
 
     assert_eq!(snap2.blocks.len(), 2);
-    assert_eq!(snap2.blocks[0].slot, GridSlot::new(0, 0, 1, 1));
-    assert_eq!(snap2.blocks[1].slot, GridSlot::new(0, 1, 1, 1));
-    assert_eq!(snap2.grid_row_count, 1);
+    assert_eq!(
+        snap2.blocks[0].order_index, 0,
+        "newest unpinned block lands at order_index 0"
+    );
+    assert_eq!(
+        snap2.blocks[1].order_index, 1,
+        "previous unpinned block shifts to order_index 1"
+    );
 
-    // Toggle checklist, pin first_id, tint it, and cycle its size to 2x1.
+    // Toggle checklist, pin first_id, and tint it with Green.
     engine
         .toggle_block_checklist_line(first_id.clone(), 1)
         .expect("toggle checklist line");
     engine
         .toggle_block_pin(first_id.clone())
         .expect("pin first block");
-    engine
-        .set_block_tint(first_id.clone(), AccentTint::Sage)
-        .expect("set block tint");
     let snap3 = engine
-        .cycle_block_size(first_id.clone())
-        .expect("cycle 1x1 -> 2x1");
+        .set_block_tint(first_id.clone(), AccentTint::Green)
+        .expect("set block tint");
 
     assert_eq!(
         snap3.blocks[0].id, first_id,
         "pinned block floats above unpinned block"
     );
-    assert_eq!(snap3.blocks[0].size, BlockSize::WideCompact);
-    assert_eq!(snap3.blocks[0].slot, GridSlot::new(0, 0, 1, 2));
-    assert_eq!(snap3.blocks[1].id, second_id);
-    assert_eq!(snap3.blocks[1].slot, GridSlot::new(1, 0, 1, 1));
-    assert!(snap3.blocks[0].markdown.contains("- [x] خرید کتاب"));
+    assert_eq!(
+        snap3.blocks[0].order_index, 0,
+        "pinned block must take order_index 0"
+    );
+    assert_eq!(
+        snap3.blocks[0].tint,
+        AccentTint::Green,
+        "pinned block must retain Green tint"
+    );
+    assert_eq!(
+        snap3.blocks[1].id, second_id,
+        "unpinned block must follow pinned block"
+    );
+    assert_eq!(
+        snap3.blocks[1].order_index, 1,
+        "unpinned block must shift to order_index 1"
+    );
+    assert!(
+        snap3.blocks[0].markdown.contains("- [x] خرید کتاب"),
+        "toggled checklist line must persist as checked"
+    );
+
+    // Unpinned block cannot be reordered above pinned block.
+    let snap_clamped = engine
+        .reorder_block(second_id.clone(), 0)
+        .expect("reorder unpinned block toward pinned boundary");
+    assert_eq!(
+        snap_clamped.blocks[0].id, first_id,
+        "unpinned block must remain below pinned block"
+    );
+    assert_eq!(
+        snap_clamped.blocks[1].id, second_id,
+        "unpinned block must remain at index 1 after clamped reorder"
+    );
 
     // Create a second Persian folder and move second_id into it.
     let snap_folder = engine
@@ -364,11 +390,7 @@ fn test_folder_pin_sort_reorder_and_persist_across_reopen() {
     // Modify Alpha by adding a note, then sort by Modified -> Beta (pinned), Alpha (newest), Gamma.
     std::thread::sleep(std::time::Duration::from_millis(5));
     engine
-        .create_block(
-            Some(alpha_id.clone()),
-            "Fresh note".into(),
-            BlockSize::WideCompact,
-        )
+        .create_block(Some(alpha_id.clone()), "Fresh note".into())
         .expect("create block in Alpha");
     let snap_by_mod = engine
         .set_folder_sort_order(FolderSortOrder::Modified)
@@ -637,5 +659,120 @@ fn test_settings_schema_v2_defaults_per_display_widths_offset_hover_and_v1_migra
     assert!(
         migrated.sidebar_widths_by_display.is_empty(),
         "migrated v1 settings must start with an empty per-display width map"
+    );
+}
+
+#[test]
+fn test_eight_tint_palette_legacy_layout_migration_and_default_typography() {
+    let dir = tempdir().expect("create temp root");
+    let config_dir = dir.path().join("cfg");
+    let vault_dir = dir.path().join("vault");
+
+    let engine = KenarNevisEngine::open(
+        config_dir.to_string_lossy().into_owned(),
+        Some(vault_dir.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open fresh vault");
+
+    let initial = engine.snapshot();
+    assert!(
+        (initial.settings.font_pairing.font_size - 14.5).abs() < 0.01,
+        "default note body font size must be 14.5pt"
+    );
+
+    let all_tints = [
+        AccentTint::None,
+        AccentTint::Blue,
+        AccentTint::Pink,
+        AccentTint::Green,
+        AccentTint::Yellow,
+        AccentTint::Purple,
+        AccentTint::Orange,
+        AccentTint::Gray,
+    ];
+    let created = engine
+        .create_block(None, "# Tint test\nBody line".into())
+        .expect("create block");
+    let block_id = created.blocks[0].id.clone();
+    assert_eq!(
+        created.blocks[0].tint,
+        AccentTint::None,
+        "new blocks default to AccentTint::None"
+    );
+
+    for tint in all_tints {
+        let updated = engine
+            .set_block_tint(block_id.clone(), tint)
+            .expect("set block tint");
+        assert_eq!(
+            updated.blocks[0].tint, tint,
+            "tint {tint:?} must round-trip through CoreBridge"
+        );
+    }
+
+    // Verify legacy layout.json containing BlockSize and legacy tint names loads cleanly.
+    let legacy_dir = tempdir().expect("create legacy temp root");
+    let legacy_cfg = legacy_dir.path().join("cfg");
+    let legacy_vault = legacy_dir.path().join("vault");
+    let folder_path = legacy_vault.join("Notes");
+    let meta_path = legacy_vault.join(".kenarnevis");
+    fs::create_dir_all(&folder_path).expect("mkdir Notes");
+    fs::create_dir_all(&meta_path).expect("mkdir .kenarnevis");
+    fs::write(folder_path.join("a.md"), "# Note A").expect("write a.md");
+    fs::write(folder_path.join("b.md"), "# Note B").expect("write b.md");
+
+    let legacy_layout = r#"{
+        "schema_version": 1,
+        "active_folder_id": "f1",
+        "folders": [
+            { "id": "f1", "dir_name": "Notes", "display_name": "Notes", "order_index": 0 }
+        ],
+        "blocks": [
+            {
+                "id": "b1",
+                "folder_id": "f1",
+                "file_name": "a.md",
+                "size": "compact_square",
+                "order_index": 0,
+                "pinned": true,
+                "tint": "sky",
+                "edit_mode": "rendered",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000
+            },
+            {
+                "id": "b2",
+                "folder_id": "f1",
+                "file_name": "b.md",
+                "size": "wide_tall",
+                "order_index": 1,
+                "pinned": false,
+                "tint": "neutral",
+                "edit_mode": "rendered",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000
+            }
+        ]
+    }"#;
+    fs::write(meta_path.join("layout.json"), legacy_layout).expect("write legacy layout.json");
+
+    let migrated = KenarNevisEngine::open(
+        legacy_cfg.to_string_lossy().into_owned(),
+        Some(legacy_vault.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault with legacy layout.json");
+    let snap = migrated.snapshot();
+    assert_eq!(snap.blocks.len(), 2);
+    assert_eq!(
+        snap.blocks[0].tint,
+        AccentTint::Blue,
+        "legacy 'sky' tint must migrate to Blue"
+    );
+    assert_eq!(
+        snap.blocks[1].tint,
+        AccentTint::None,
+        "legacy 'neutral' tint must migrate to None"
     );
 }

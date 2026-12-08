@@ -2,61 +2,100 @@ import AppKit
 import SwiftUI
 import KenarNevisCoreBindings
 
+/// Single-column full-width floating `NoteBlock` card (`docs/specs/edge-sidebar-shell.md` §5.1, §5.2).
+/// Shrinks tightly to fit short notes, caps at an exact square (`height == width`) with a 32pt
+/// bottom-edge alpha fade mask for long notes, scrolls internally only while focused, and shows
+/// only a top-trailing pin glyph on hover or when pinned.
 public struct NoteBlockCardView: View {
     @ObservedObject var store: WorkspaceStore
     let block: NoteBlock
-    let visualIndex: Int
+    let cardWidth: CGFloat
     let isDropTarget: Bool
     let onBeginDrag: () -> NSItemProvider
 
     @State private var isHovering = false
+    @State private var isEditorFocused = false
     @State private var isFontPopoverPresented = false
+    @State private var intrinsicContentHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(
+        store: WorkspaceStore,
+        block: NoteBlock,
+        cardWidth: CGFloat,
+        isDropTarget: Bool,
+        onBeginDrag: @escaping () -> NSItemProvider
+    ) {
+        self.store = store
+        self.block = block
+        self.cardWidth = cardWidth
+        self.isDropTarget = isDropTarget
+        self.onBeginDrag = onBeginDrag
+    }
 
     public var body: some View {
-        let isFocused = store.focusedBlockId == block.id
+        let isFocused = store.focusedBlockId == block.id && store.isTextInputActive && isEditorFocused
         let strings = store.snapshot.strings
         let globalFont = store.snapshot.settings.fontPairing
+        let layout = NoteCardLayoutMetrics.resolve(
+            intrinsicContentHeight: intrinsicContentHeight,
+            cardWidth: cardWidth
+        )
+        let textAvailableWidth = max(40, cardWidth - (NoteCardLayoutMetrics.innerPadding * 2))
 
-        VStack(spacing: 4) {
-            headerBar(isFocused: isFocused, strings: strings)
-
-            DualModeTextView(
-                markdown: block.markdown,
-                editMode: block.editMode,
-                globalPairing: globalFont,
-                blockOverride: block.fontOverride,
-                effectiveDirection: block.effectiveDirection,
-                isBlockFocused: isFocused,
-                shouldAcquireFirstResponder: store.editorFocusRequestBlockId == block.id,
-                onFocusAcquired: {
-                    if store.focusedBlockId != block.id {
-                        store.focusedBlockId = block.id
-                    }
-                    store.setTextInputFocus(true)
-                },
-                onFocusEnded: {
-                    if store.focusedBlockId == block.id {
-                        store.setTextInputFocus(false)
-                    }
-                },
-                onEditorFocusConsumed: {
-                    store.consumeEditorFocusRequest(for: block.id)
-                },
-                onMarkdownChanged: { updated in
-                    if updated != block.markdown {
-                        store.updateBlockMarkdown(block.id, markdown: updated)
-                    }
-                },
-                onToggleChecklistLine: { lineIndex in
-                    store.toggleChecklistLine(block.id, lineIndex: lineIndex)
+        DualModeTextView(
+            markdown: block.markdown,
+            editMode: block.editMode,
+            globalPairing: globalFont,
+            blockOverride: block.fontOverride,
+            effectiveDirection: block.effectiveDirection,
+            tint: block.tint,
+            isDarkMode: colorScheme == .dark,
+            isBlockFocused: isFocused,
+            isOverflowing: layout.isOverflowing,
+            availableWidth: textAvailableWidth,
+            shouldAcquireFirstResponder: store.editorFocusRequestBlockId == block.id,
+            onIntrinsicHeightChanged: { measured in
+                intrinsicContentHeight = measured
+            },
+            onFocusAcquired: {
+                isEditorFocused = true
+                if store.focusedBlockId != block.id {
+                    store.focusedBlockId = block.id
                 }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                store.setTextInputFocus(true)
+            },
+            onFocusEnded: {
+                isEditorFocused = false
+                if store.focusedBlockId == block.id {
+                    store.setTextInputFocus(false)
+                }
+            },
+            onEditorFocusConsumed: {
+                store.consumeEditorFocusRequest(for: block.id)
+            },
+            onMarkdownChanged: { updated in
+                if updated != block.markdown {
+                    store.updateBlockMarkdown(block.id, markdown: updated)
+                }
+            },
+            onToggleChecklistLine: { lineIndex in
+                store.toggleChecklistLine(block.id, lineIndex: lineIndex)
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .mask {
+            bottomFadeMask(isOverflowing: layout.isOverflowing)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 7)
-        .padding(.bottom, 8)
+        .padding(NoteCardLayoutMetrics.innerPadding)
+        .frame(maxWidth: .infinity)
+        .frame(height: layout.cardHeight)
+        .overlay(alignment: .topTrailing) {
+            pinButton(strings: strings)
+                .padding(.top, 6)
+                .padding(.trailing, 6)
+        }
         .kenarContentCardSurface(
             cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
             tint: block.tint,
@@ -66,236 +105,158 @@ public struct NoteBlockCardView: View {
         .onHover { hovering in
             isHovering = hovering
         }
+        .onDrag(onBeginDrag)
+        .contextMenu {
+            cardContextMenu(strings: strings)
+        }
         .popover(isPresented: $isFontPopoverPresented, arrowEdge: .bottom) {
             BlockTypographyPopoverView(store: store, block: block)
         }
     }
 
     @ViewBuilder
-    private func headerBar(isFocused: Bool, strings: LocalizedStrings) -> some View {
-        let showControls = isHovering || isFocused || block.pinned
-
-        HStack(spacing: 6) {
-            // Drag grip + pin badge
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .frame(
-                    minWidth: KenarChromeMetrics.minimumHitTarget,
-                    minHeight: KenarChromeMetrics.minimumHitTarget
+    private func bottomFadeMask(isOverflowing: Bool) -> some View {
+        if isOverflowing {
+            GeometryReader { geo in
+                let fadeFraction = min(
+                    1.0,
+                    NoteCardLayoutMetrics.bottomFadeHeight / max(1.0, geo.size.height)
                 )
-                .contentShape(.rect)
-                .onDrag(onBeginDrag)
-                .accessibilityLabel(strings.reorderLabel)
-                .opacity(showControls ? 0.9 : 0.0)
-
-            if block.pinned {
-                Button {
-                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
-                        store.toggleBlockPin(block.id)
-                    }
-                } label: {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(KenarPalette.accentDot(for: block.tint))
-                        .frame(
-                            minWidth: KenarChromeMetrics.minimumHitTarget,
-                            minHeight: KenarChromeMetrics.minimumHitTarget
-                        )
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(strings.unpinLabel)
-                .help(strings.unpinLabel)
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0.0),
+                        .init(color: .black, location: max(0.0, 1.0 - fadeFraction)),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-
-            Text(block.formattedDate)
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(.secondary.opacity(0.75))
-                .lineLimit(1)
-
-            Spacer(minLength: 2)
-
-            // Dual-Editable Mode Toggle Button (`Rendered` <-> `MarkdownFormat`, shortcut `⌘E`)
-            Button {
-                store.focusedBlockId = block.id
-                withAnimation(KenarMotion.briskControl(reduceMotion: reduceMotion)) {
-                    store.toggleBlockEditMode(block.id)
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(
-                        systemName: block.editMode == .rendered
-                            ? "doc.richtext"
-                            : "chevron.left.forwardslash.chevron.right"
-                    )
-                    .font(.system(size: 9, weight: .semibold))
-                    if block.size != .compactSquare || block.editMode == .markdownFormat {
-                        Text(block.editMode == .rendered ? "TXT" : "MD")
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    }
-                }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .frame(minWidth: KenarChromeMetrics.minimumHitTarget, minHeight: KenarChromeMetrics.minimumHitTarget)
-                .contentShape(.capsule)
-                .background {
-                    Capsule()
-                        .fill(
-                            block.editMode == .markdownFormat
-                                ? Color.accentColor.opacity(0.20)
-                                : Color.primary.opacity(0.06)
-                        )
-                }
-            }
-            .buttonStyle(.plain)
-            .opacity(showControls || block.editMode == .markdownFormat ? 1.0 : 0.45)
-            .accessibilityLabel(
-                block.editMode == .rendered ? strings.markdownModeLabel : strings.renderedModeLabel
-            )
-            .help(
-                "\(block.editMode == .rendered ? strings.markdownModeLabel : strings.renderedModeLabel) (⌘E)"
-            )
-
-            // Cycle 2-column BlockSize (`1x1` -> `2x1` -> `2x2`)
-            Button {
-                withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
-                    store.cycleBlockSize(block.id)
-                }
-            } label: {
-                Text(sizeBadge(for: block.size))
-                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .frame(minWidth: KenarChromeMetrics.minimumHitTarget, minHeight: KenarChromeMetrics.minimumHitTarget)
-                    .contentShape(.capsule)
-                    .background {
-                        Capsule().fill(Color.primary.opacity(0.06))
-                    }
-            }
-            .buttonStyle(.plain)
-            .opacity(showControls ? 1.0 : 0.0)
-            .accessibilityLabel(strings.resizeLabel)
-            .help(strings.resizeLabel)
-
-            // Block actions menu
-            Menu {
-                Button {
-                    DualModePasteboard.copyFullBlock(
-                        markdown: block.markdown,
-                        mode: .rendered
-                    )
-                } label: {
-                    Label(strings.copyPlainLabel, systemImage: "doc.on.doc")
-                }
-
-                Button {
-                    DualModePasteboard.copyFullBlock(
-                        markdown: block.markdown,
-                        mode: .markdownFormat
-                    )
-                } label: {
-                    Label(strings.copyMarkdownLabel, systemImage: "number")
-                }
-
-                Divider()
-
-                Button {
-                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
-                        store.toggleBlockPin(block.id)
-                    }
-                } label: {
-                    Label(
-                        block.pinned ? strings.unpinLabel : strings.pinLabel,
-                        systemImage: block.pinned ? "pin.slash" : "pin"
-                    )
-                }
-
-                Menu("Tint") {
-                    ForEach(allTints, id: \.tint) { item in
-                        Button {
-                            store.setBlockTint(block.id, tint: item.tint)
-                        } label: {
-                            if block.tint == item.tint {
-                                Label(item.label, systemImage: "checkmark")
-                            } else {
-                                Text(item.label)
-                            }
-                        }
-                    }
-                }
-
-                Button {
-                    isFontPopoverPresented = true
-                } label: {
-                    Label(strings.settingsPersianFontLabel, systemImage: "textformat")
-                }
-
-                if store.snapshot.folders.count > 1 {
-                    Menu("Folder") {
-                        ForEach(store.snapshot.folders, id: \.id) { folder in
-                            if folder.id != block.folderId {
-                                Button(folder.name) {
-                                    store.moveBlock(block.id, toFolderId: folder.id)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Button {
-                    let url = URL(fileURLWithPath: block.filePath)
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } label: {
-                    Label("Finder", systemImage: "folder")
-                }
-
-                Divider()
-
-                Button(role: .destructive) {
-                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
-                        store.deleteBlock(block.id)
-                    }
-                } label: {
-                    Label(strings.deleteLabel, systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(
-                        width: KenarChromeMetrics.minimumHitTarget,
-                        height: KenarChromeMetrics.minimumHitTarget
-                    )
-                    .contentShape(.rect)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel(strings.moreActionsLabel)
-            .opacity(showControls ? 1.0 : 0.0)
-        }
-        .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
-    }
-
-    private func sizeBadge(for size: BlockSize) -> String {
-        switch size {
-        case .compactSquare: return "1×1"
-        case .wideCompact: return "2×1"
-        case .wideTall: return "2×2"
+        } else {
+            Color.black
         }
     }
 
-    private var allTints: [(tint: AccentTint, label: String)] {
-        [
-            (.neutral, "Neutral"),
-            (.amber, "Amber"),
-            (.sage, "Sage"),
-            (.sky, "Sky"),
-            (.rose, "Rose"),
-            (.violet, "Violet"),
-        ]
+    @ViewBuilder
+    private func pinButton(strings: LocalizedStrings) -> some View {
+        let showPin = block.pinned || isHovering
+        let label = block.pinned ? strings.unpinLabel : strings.pinLabel
+
+        Button {
+            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                store.toggleBlockPin(block.id)
+            }
+        } label: {
+            Image(systemName: block.pinned ? "pin.fill" : "pin")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(
+                    block.pinned
+                        ? KenarPalette.titleColor(for: block.tint, colorScheme: colorScheme)
+                        : Color.secondary
+                )
+                .frame(
+                    width: KenarChromeMetrics.minimumHitTarget,
+                    height: KenarChromeMetrics.minimumHitTarget
+                )
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .opacity(showPin ? 1.0 : 0.0)
+        .allowsHitTesting(showPin)
+        .accessibilityLabel(label)
+        .help(label)
+        .animation(.easeInOut(duration: 0.12), value: showPin)
+    }
+
+    @ViewBuilder
+    private func cardContextMenu(strings: LocalizedStrings) -> some View {
+        Button {
+            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                store.toggleBlockPin(block.id)
+            }
+        } label: {
+            Label(
+                block.pinned ? strings.unpinLabel : strings.pinLabel,
+                systemImage: block.pinned ? "pin.slash" : "pin"
+            )
+        }
+
+        Menu("Tint") {
+            ForEach(KenarPalette.allTints, id: \.tint) { item in
+                Button {
+                    store.setBlockTint(block.id, tint: item.tint)
+                } label: {
+                    if block.tint == item.tint {
+                        Label(item.label, systemImage: "checkmark")
+                    } else {
+                        Text(item.label)
+                    }
+                }
+            }
+        }
+
+        Button {
+            store.focusedBlockId = block.id
+            withAnimation(KenarMotion.briskControl(reduceMotion: reduceMotion)) {
+                store.toggleBlockEditMode(block.id)
+            }
+        } label: {
+            Label(
+                block.editMode == .rendered ? strings.markdownModeLabel : strings.renderedModeLabel,
+                systemImage: block.editMode == .rendered
+                    ? "chevron.left.forwardslash.chevron.right"
+                    : "doc.richtext"
+            )
+        }
+
+        Button {
+            isFontPopoverPresented = true
+        } label: {
+            Label(strings.settingsPersianFontLabel, systemImage: "textformat")
+        }
+
+        Divider()
+
+        Button {
+            DualModePasteboard.copyFullBlock(markdown: block.markdown, mode: .rendered)
+        } label: {
+            Label(strings.copyPlainLabel, systemImage: "doc.on.doc")
+        }
+
+        Button {
+            DualModePasteboard.copyFullBlock(markdown: block.markdown, mode: .markdownFormat)
+        } label: {
+            Label(strings.copyMarkdownLabel, systemImage: "number")
+        }
+
+        if store.snapshot.folders.count > 1 {
+            Menu("Folder") {
+                ForEach(store.snapshot.folders, id: \.id) { folder in
+                    if folder.id != block.folderId {
+                        Button(folder.name) {
+                            store.moveBlock(block.id, toFolderId: folder.id)
+                        }
+                    }
+                }
+            }
+        }
+
+        Button {
+            let url = URL(fileURLWithPath: block.filePath)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } label: {
+            Label(strings.revealInFinderLabel, systemImage: "folder")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                store.deleteBlock(block.id)
+            }
+        } label: {
+            Label(strings.deleteLabel, systemImage: "trash")
+        }
     }
 }
 
@@ -350,7 +311,7 @@ private struct BlockTypographyPopoverView: View {
 
             HStack {
                 Text(strings.settingsFontSizeLabel)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
                 Slider(
                     value: Binding(
                         get: {
@@ -371,11 +332,12 @@ private struct BlockTypographyPopoverView: View {
                 Button("Reset") {
                     store.setBlockFontOverride(block.id, overrideValue: nil)
                 }
-                .controlSize(.mini)
+                .controlSize(.small)
             }
         }
+        .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
         .padding(12)
-        .frame(width: 280)
+        .frame(width: 296)
         .environment(\.layoutDirection, store.uiLayoutDirection)
     }
 }

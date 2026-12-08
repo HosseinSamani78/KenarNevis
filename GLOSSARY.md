@@ -1,6 +1,6 @@
 # KenarNevis
 
-A macOS-native screen-edge note utility combining an authoritative Rust core with a SwiftUI interface, two-column Bento organization, and first-class Persian/RTL typography.
+A macOS-native screen-edge note utility combining an authoritative Rust core with a SwiftUI interface, single-column floating card organization, and first-class Persian/RTL typography.
 
 ## Language
 
@@ -11,26 +11,14 @@ A user-visible directory on disk holding **Folder** subdirectories of Markdown f
 _Avoid_: FileStore, Database, NoteRepo
 
 **Folder**:
-A named grouping inside the **Vault** that owns its own **BentoGrid** of **NoteBlock**s.
+A named grouping inside the **Vault** that holds an ordered single-column stack of **NoteBlock**s.
 _Avoid_: Notebook, FolderCategory, WorkspaceGroup
 
 **NoteBlock**:
-A single Markdown note placed within a **Folder**'s **BentoGrid**, carrying its text content, **BlockSize**, pin state, accent tint, and optional per-note **FontPairing** override.
+A single full-width Markdown note card placed within a **Folder**'s single-column stack, carrying its text content, pinned-first order index, pin state, accent tint, and optional per-note **FontPairing** override.
 _Avoid_: Widget, Memo, StickyNote
 
-### Grid & Editing
-
-**BentoGrid**:
-A two-column mosaic inside the **EdgeSidebar** that packs a **Folder**'s **NoteBlock**s without overlap while anchoring pinned items at the top.
-_Avoid_: Dashboard, Canvas, MosaicBoard
-
-**BlockSize**:
-One of the three discrete footprints a **NoteBlock** occupies in the **BentoGrid**: half-width square (`1x1`), full-width compact (`2x1`), or full-width tall (`2x2`).
-_Avoid_: TileSize, WidgetSpan, Breakpoint
-
-**GridSlot**:
-A **NoteBlock**'s validated placement (`row`, `col`, `rowSpan`, `colSpan`) within a **Folder**'s two-column **BentoGrid**.
-_Avoid_: GridCoordinates, LayoutRect, WidgetPosition
+### Editing
 
 **BlockEditMode**:
 One of the two directly editable presentations of a **NoteBlock**: `Rendered` (rich formatted text whose copy action emits plain text) or `MarkdownFormat` (raw Markdown syntax whose copy action emits raw Markdown).

@@ -1,4 +1,3 @@
-use crate::bento::{PackItem, pack_two_column_bento};
 use crate::localization::{format_timestamp_ms, localized_strings};
 use crate::markdown::{
     derive_block_title, resolve_effective_direction, strip_markdown_to_plain_text,
@@ -6,8 +5,8 @@ use crate::markdown::{
 };
 use crate::models::{
     APP_SETTINGS_SCHEMA_VERSION, AccentTint, AppSettings, BlockEditMode, BlockFontOverride,
-    BlockSize, CoreError, FolderSortOrder, FolderSummary, GridSlot, NoteBlock, UiLocale,
-    VAULT_LAYOUT_SCHEMA_VERSION, WorkspaceSnapshot,
+    CoreError, FolderSortOrder, FolderSummary, NoteBlock, UiLocale, VAULT_LAYOUT_SCHEMA_VERSION,
+    WorkspaceSnapshot,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -37,7 +36,6 @@ struct PersistedBlockMeta {
     id: String,
     folder_id: String,
     file_name: String,
-    size: BlockSize,
     order_index: u32,
     pinned: bool,
     tint: AccentTint,
@@ -191,7 +189,7 @@ impl WorkspaceState {
             .collect();
 
         let query_norm = self.search_query.trim().to_lowercase();
-        let matching_metas: Vec<&PersistedBlockMeta> = self
+        let mut matching_metas: Vec<&PersistedBlockMeta> = self
             .layout
             .blocks
             .iter()
@@ -209,28 +207,20 @@ impl WorkspaceState {
             })
             .collect();
 
-        let pack_inputs: Vec<PackItem> = matching_metas
-            .iter()
-            .map(|b| PackItem {
-                id: b.id.clone(),
-                size: b.size,
-                pinned: b.pinned,
-                order_index: b.order_index,
-            })
-            .collect();
-
-        let (packed_items, grid_row_count) = pack_two_column_bento(pack_inputs);
-        let meta_by_id: HashMap<&str, &PersistedBlockMeta> =
-            matching_metas.iter().map(|m| (m.id.as_str(), *m)).collect();
+        matching_metas.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| a.order_index.cmp(&b.order_index))
+                .then_with(|| a.id.cmp(&b.id))
+        });
 
         let fallback_rtl = self.settings.ui_locale == UiLocale::Fa;
 
-        let mut blocks = Vec::with_capacity(packed_items.len());
-        for packed in packed_items {
-            if let Some(meta) = meta_by_id.get(packed.id.as_str()) {
-                blocks.push(self.build_note_block(meta, packed.slot, fallback_rtl));
-            }
-        }
+        let blocks: Vec<NoteBlock> = matching_metas
+            .into_iter()
+            .enumerate()
+            .map(|(idx, meta)| self.build_note_block(meta, idx as u32, fallback_rtl))
+            .collect();
 
         WorkspaceSnapshot {
             settings: self.settings.clone(),
@@ -239,7 +229,6 @@ impl WorkspaceState {
             active_folder_id: self.layout.active_folder_id.clone(),
             search_query: self.search_query.clone(),
             blocks,
-            grid_row_count,
             strings: localized_strings(self.settings.ui_locale),
         }
     }
@@ -440,7 +429,6 @@ impl WorkspaceState {
         &mut self,
         folder_id: Option<&str>,
         initial_markdown: &str,
-        size: BlockSize,
     ) -> Result<WorkspaceSnapshot, CoreError> {
         let target_folder_id = folder_id
             .map(ToOwned::to_owned)
@@ -472,10 +460,9 @@ impl WorkspaceState {
             id: id.clone(),
             folder_id: target_folder_id,
             file_name,
-            size,
             order_index: 0,
             pinned: false,
-            tint: AccentTint::Neutral,
+            tint: AccentTint::None,
             edit_mode: self.settings.default_edit_mode,
             font_override: None,
             created_at_ms: now_ms,
@@ -524,26 +511,6 @@ impl WorkspaceState {
         if let Some(updated) = toggle_checklist_at_line(&current, line_index) {
             return self.update_block_markdown(block_id, &updated);
         }
-        Ok(self.snapshot())
-    }
-
-    pub fn cycle_block_size(&mut self, block_id: &str) -> Result<WorkspaceSnapshot, CoreError> {
-        let meta = self.find_block_mut(block_id)?;
-        meta.size = meta.size.cycle_next();
-        meta.updated_at_ms = Utc::now().timestamp_millis();
-        self.save_layout()?;
-        Ok(self.snapshot())
-    }
-
-    pub fn set_block_size(
-        &mut self,
-        block_id: &str,
-        size: BlockSize,
-    ) -> Result<WorkspaceSnapshot, CoreError> {
-        let meta = self.find_block_mut(block_id)?;
-        meta.size = size;
-        meta.updated_at_ms = Utc::now().timestamp_millis();
-        self.save_layout()?;
         Ok(self.snapshot())
     }
 
@@ -775,7 +742,7 @@ impl WorkspaceState {
     fn build_note_block(
         &self,
         meta: &PersistedBlockMeta,
-        slot: GridSlot,
+        order_index: u32,
         fallback_rtl: bool,
     ) -> NoteBlock {
         let markdown = self
@@ -820,8 +787,7 @@ impl WorkspaceState {
             title,
             markdown,
             plain_text,
-            size: meta.size,
-            slot,
+            order_index,
             pinned: meta.pinned,
             tint: meta.tint,
             edit_mode: meta.edit_mode,
@@ -961,10 +927,9 @@ impl WorkspaceState {
                             id: id.clone(),
                             folder_id: folder.id.clone(),
                             file_name,
-                            size: BlockSize::WideCompact,
                             order_index: next_order,
                             pinned: false,
-                            tint: AccentTint::Neutral,
+                            tint: AccentTint::None,
                             edit_mode: self.settings.default_edit_mode,
                             font_override: None,
                             created_at_ms: now_ms,
@@ -988,11 +953,12 @@ impl WorkspaceState {
         let folder_id = self.layout.active_folder_id.clone();
         let welcome_md = "# به کنارنویس خوش آمدید\n\nیادداشت‌های سریع شما همیشه در لبه صفحه مک آماده هستند. هر یادداشت یک فایل `.md` واقعی در پوشه شماست.";
         let tasks_md = "### کارهای امروز\n- [x] نصب کنارنویس\n- [ ] تغییر نما با `⌘E`\n- [ ] ساخت یادداشت با `⌘N`";
-        let tips_md = "### میانبرها\n- `⌃⌥⌘Space` باز و بسته\n- `⌘E` نمای خوانا / مارک‌داون\n- `⌘C` کپی هوشمند";
+        let tips_md =
+            "### میانبرها\n- `⌥⌘N` باز و بسته\n- `⌘E` نمای خوانا / مارک‌داون\n- `⌘C` کپی هوشمند";
 
-        self.create_block(Some(&folder_id), tips_md, BlockSize::CompactSquare)?;
-        self.create_block(Some(&folder_id), tasks_md, BlockSize::CompactSquare)?;
-        self.create_block(Some(&folder_id), welcome_md, BlockSize::WideCompact)?;
+        self.create_block(Some(&folder_id), tips_md)?;
+        self.create_block(Some(&folder_id), tasks_md)?;
+        self.create_block(Some(&folder_id), welcome_md)?;
 
         if let Some(first) = self
             .layout
@@ -1001,7 +967,7 @@ impl WorkspaceState {
             .find(|b| b.order_index == 0 && b.folder_id == folder_id)
         {
             first.pinned = true;
-            first.tint = AccentTint::Amber;
+            first.tint = AccentTint::Blue;
         }
         self.save_layout()
     }

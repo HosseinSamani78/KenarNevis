@@ -35,6 +35,47 @@ public enum KenarChromeMetrics {
     public static let fileDragEdgeApproachBand: CGFloat = 16
 }
 
+/// Shared readability typography metrics across note cards and Settings.
+public enum KenarTypographyMetrics {
+    public static let defaultBodyFontSize: CGFloat = 14.5
+    public static let cardTitleFontSize: CGFloat = 16.0
+    public static let titleSizeDelta: CGFloat = 1.5
+    public static let paragraphSpacing: CGFloat = 6.0
+    public static let settingsHeadingFontSize: CGFloat = 15.0
+    public static let settingsBodyFontSize: CGFloat = 13.0
+    public static let settingsCaptionFontSize: CGFloat = 11.5
+}
+
+/// Content-driven single-column `NoteBlock` card height and square-cap metrics (spec §5.1, D7).
+public enum NoteCardLayoutMetrics {
+    public static let minHeight: CGFloat = 44
+    public static let innerPadding: CGFloat = 14
+    public static let bottomFadeHeight: CGFloat = 32
+
+    public struct ResolvedLayout: Equatable, Sendable {
+        public let cardHeight: CGFloat
+        public let isOverflowing: Bool
+
+        public init(cardHeight: CGFloat, isOverflowing: Bool) {
+            self.cardHeight = cardHeight
+            self.isOverflowing = isOverflowing
+        }
+    }
+
+    public static func resolve(
+        intrinsicContentHeight: CGFloat,
+        cardWidth: CGFloat,
+        verticalPadding: CGFloat = innerPadding * 2,
+        minHeight: CGFloat = minHeight
+    ) -> ResolvedLayout {
+        let safeWidth = max(minHeight, cardWidth)
+        let naturalHeight = max(0, intrinsicContentHeight) + verticalPadding
+        let isOverflowing = naturalHeight > safeWidth
+        let cardHeight = min(max(naturalHeight, minHeight), safeWidth)
+        return ResolvedLayout(cardHeight: cardHeight, isOverflowing: isOverflowing)
+    }
+}
+
 /// Named motion primitives adhering to Apple platform spring & accessibility conventions.
 public enum KenarMotion {
     public static let panelSpringResponse: Double = 0.35
@@ -181,23 +222,88 @@ public enum KenarSurfaceStyle {
     }
 }
 
-/// Semantic color palette for `NoteBlock` tints without hard-coded color literals.
+/// Named 8-variant tint palette for `NoteBlock` cards with light and dark adaptations (spec §5.2, §6.2).
 public enum KenarPalette {
-    public static func cardFill(for tint: AccentTint, isFocused: Bool) -> Color {
-        switch tint {
-        case .neutral:
-            return Color.primary.opacity(isFocused ? 0.06 : 0.02)
-        case .amber:
-            return Color.orange.opacity(isFocused ? 0.18 : 0.12)
-        case .sage:
-            return Color.mint.opacity(isFocused ? 0.18 : 0.12)
-        case .sky:
-            return Color.cyan.opacity(isFocused ? 0.18 : 0.12)
-        case .rose:
-            return Color.pink.opacity(isFocused ? 0.18 : 0.12)
-        case .violet:
-            return Color.indigo.opacity(isFocused ? 0.18 : 0.12)
+    public static let allTints: [(tint: AccentTint, label: String)] = [
+        (.none, "None"),
+        (.blue, "Blue"),
+        (.pink, "Pink"),
+        (.green, "Green"),
+        (.yellow, "Yellow"),
+        (.purple, "Purple"),
+        (.orange, "Orange"),
+        (.gray, "Gray"),
+    ]
+
+    public static func surfaceTintOpacity(
+        for tint: AccentTint,
+        isFocused: Bool,
+        isDarkMode: Bool
+    ) -> Double {
+        if tint == .none {
+            return isDarkMode ? (isFocused ? 0.06 : 0.02) : (isFocused ? 0.72 : 0.62)
         }
+        return isDarkMode ? (isFocused ? 0.18 : 0.14) : (isFocused ? 0.16 : 0.12)
+    }
+
+    public static func cardFill(
+        for tint: AccentTint,
+        isFocused: Bool,
+        colorScheme: ColorScheme = .light
+    ) -> Color {
+        let isDark = colorScheme == .dark
+        let opacity = surfaceTintOpacity(for: tint, isFocused: isFocused, isDarkMode: isDark)
+        if tint == .none {
+            return (isDark ? Color.primary : Color.white).opacity(opacity)
+        }
+        return accentDot(for: tint).opacity(opacity)
+    }
+
+    public static func titleNSColor(for tint: AccentTint, isDarkMode: Bool) -> NSColor {
+        if isDarkMode {
+            switch tint {
+            case .none:
+                return .labelColor
+            case .blue:
+                return NSColor(srgbRed: 0.45, green: 0.72, blue: 1.00, alpha: 1.0)
+            case .pink:
+                return NSColor(srgbRed: 1.00, green: 0.52, blue: 0.68, alpha: 1.0)
+            case .green:
+                return NSColor(srgbRed: 0.42, green: 0.86, blue: 0.55, alpha: 1.0)
+            case .yellow:
+                return NSColor(srgbRed: 0.98, green: 0.82, blue: 0.34, alpha: 1.0)
+            case .purple:
+                return NSColor(srgbRed: 0.78, green: 0.60, blue: 1.00, alpha: 1.0)
+            case .orange:
+                return NSColor(srgbRed: 1.00, green: 0.68, blue: 0.36, alpha: 1.0)
+            case .gray:
+                return NSColor(srgbRed: 0.78, green: 0.80, blue: 0.84, alpha: 1.0)
+            }
+        } else {
+            switch tint {
+            case .none:
+                // Navy title for untinted light-mode cards (spec §5.2).
+                return NSColor(srgbRed: 0.11, green: 0.22, blue: 0.44, alpha: 1.0)
+            case .blue:
+                return NSColor(srgbRed: 0.08, green: 0.36, blue: 0.74, alpha: 1.0)
+            case .pink:
+                return NSColor(srgbRed: 0.76, green: 0.16, blue: 0.38, alpha: 1.0)
+            case .green:
+                return NSColor(srgbRed: 0.11, green: 0.48, blue: 0.24, alpha: 1.0)
+            case .yellow:
+                return NSColor(srgbRed: 0.60, green: 0.42, blue: 0.04, alpha: 1.0)
+            case .purple:
+                return NSColor(srgbRed: 0.44, green: 0.20, blue: 0.68, alpha: 1.0)
+            case .orange:
+                return NSColor(srgbRed: 0.76, green: 0.34, blue: 0.06, alpha: 1.0)
+            case .gray:
+                return NSColor(srgbRed: 0.30, green: 0.33, blue: 0.38, alpha: 1.0)
+            }
+        }
+    }
+
+    public static func titleColor(for tint: AccentTint, colorScheme: ColorScheme) -> Color {
+        Color(nsColor: titleNSColor(for: tint, isDarkMode: colorScheme == .dark))
     }
 
     public static func cardStroke(
@@ -206,27 +312,29 @@ public enum KenarPalette {
         increasedContrast: Bool = false
     ) -> Color {
         if isFocused {
-            return accentDot(for: tint).opacity(increasedContrast ? 0.90 : 0.65)
+            return accentDot(for: tint).opacity(increasedContrast ? 0.90 : 0.60)
         }
         if increasedContrast {
             return Color.primary.opacity(0.45)
         }
         switch tint {
-        case .neutral:
-            return Color(nsColor: .separatorColor).opacity(0.45)
+        case .none:
+            return Color(nsColor: .separatorColor).opacity(0.40)
         default:
-            return accentDot(for: tint).opacity(0.30)
+            return accentDot(for: tint).opacity(0.28)
         }
     }
 
     public static func accentDot(for tint: AccentTint) -> Color {
         switch tint {
-        case .neutral: return Color.secondary
-        case .amber: return Color.orange
-        case .sage: return Color.mint
-        case .sky: return Color.cyan
-        case .rose: return Color.pink
-        case .violet: return Color.indigo
+        case .none: return Color.secondary
+        case .blue: return Color.blue
+        case .pink: return Color.pink
+        case .green: return Color.green
+        case .yellow: return Color.yellow
+        case .purple: return Color.purple
+        case .orange: return Color.orange
+        case .gray: return Color.gray
         }
     }
 }
@@ -333,6 +441,7 @@ public struct KenarContentCardSurfaceModifier: ViewModifier {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(
         cornerRadius: CGFloat = KenarChromeMetrics.noteCardCornerRadius,
@@ -361,13 +470,20 @@ public struct KenarContentCardSurfaceModifier: ViewModifier {
                 isFocused: isFocused,
                 increasedContrast: increasedContrast
             )
-        let strokeWidth: CGFloat = isDropTarget ? 2 : (increasedContrast ? 1.5 : 1)
+        let strokeWidth: CGFloat = isDropTarget ? 2 : (increasedContrast ? 1.5 : 0.75)
+        let shadowOpacity = colorScheme == .dark ? 0.18 : resolved.shadowOpacity
 
         content
             .background {
                 ZStack {
                     SemanticBackingFill(shape: shape, backing: resolved.backing)
-                    shape.fill(KenarPalette.cardFill(for: tint, isFocused: isFocused))
+                    shape.fill(
+                        KenarPalette.cardFill(
+                            for: tint,
+                            isFocused: isFocused,
+                            colorScheme: colorScheme
+                        )
+                    )
                 }
             }
             .overlay {
@@ -375,10 +491,10 @@ public struct KenarContentCardSurfaceModifier: ViewModifier {
             }
             .clipShape(shape)
             .shadow(
-                color: Color(nsColor: .shadowColor).opacity(resolved.shadowOpacity),
-                radius: 4,
+                color: Color(nsColor: .shadowColor).opacity(shadowOpacity),
+                radius: 5,
                 x: 0,
-                y: 1
+                y: 2
             )
     }
 }

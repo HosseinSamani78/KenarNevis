@@ -350,15 +350,13 @@ public final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     public func createBlock(
-        initialMarkdown: String = "",
-        size: BlockSize = .wideCompact
+        initialMarkdown: String = ""
     ) -> String? {
         let beforeIds = Set(snapshot.blocks.map(\.id))
         performMutation {
             try engine.createBlock(
                 folderId: nil,
-                initialMarkdown: initialMarkdown,
-                size: size
+                initialMarkdown: initialMarkdown
             )
         }
         let createdId = snapshot.blocks.first(where: { !beforeIds.contains($0.id) })?.id
@@ -376,18 +374,6 @@ public final class WorkspaceStore: ObservableObject {
     public func toggleChecklistLine(_ blockId: String, lineIndex: UInt32) {
         performMutation {
             try engine.toggleBlockChecklistLine(blockId: blockId, lineIndex: lineIndex)
-        }
-    }
-
-    public func cycleBlockSize(_ blockId: String) {
-        performMutation {
-            try engine.cycleBlockSize(blockId: blockId)
-        }
-    }
-
-    public func setBlockSize(_ blockId: String, size: BlockSize) {
-        performMutation {
-            try engine.setBlockSize(blockId: blockId, size: size)
         }
     }
 

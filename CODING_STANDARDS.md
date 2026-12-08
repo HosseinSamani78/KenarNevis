@@ -10,18 +10,18 @@ This document covers **architectural and stylistic judgement calls** that requir
 
 Under [ADR-0002](docs/adr/0002-rust-authoritative-core-via-uniffi.md), `crates/kenarnevis-core` owns all durable mutable state; the macOS SwiftUI/AppKit layer reflects snapshots returned across `CoreBridge`.
 
-- **Default rule:** Mutate **Vault**, **Folder**, **NoteBlock**, **BentoGrid**, and settings state through `CoreBridge` and update Swift observable state from the returned authoritative snapshot.
+- **Default rule:** Mutate **Vault**, **Folder**, **NoteBlock**, and settings state through `CoreBridge` and update Swift observable state from the returned authoritative snapshot.
 - **When ephemeral local state is allowed:**
-  1. **Continuous drag-reorder gestures** in SwiftUI `BentoGridView`: hold an ephemeral drag offset/hover target locally while the pointer is down, then commit once via `CoreBridge` on drop so Rust computes collision-free **GridSlot**s.
+  1. **Continuous drag-reorder gestures** in SwiftUI `FolderView`: hold an ephemeral drag offset/hover target locally while the pointer is down, then commit once via `CoreBridge` on drop so Rust persists the pinned-first manual order.
   2. **Active keystroke buffer** inside `DualModeTextView`: buffer live `NSTextView` typing locally with short debounce/focus-exit flush to `CoreBridge` so 120fps CoreText input and IME composition are never interrupted mid-glyph.
 
 ---
 
 ## 2. Domain Language Judgement Calls (`GLOSSARY.md`)
 
-`node scripts/check-glossary.mjs` mechanically catches `_Avoid_` synonyms from [GLOSSARY.md](GLOSSARY.md) (`Widget`, `TauriBridge`, `IPC`, `Dashboard`, `FontStack`, `SplitEditor`, etc.).
+`node scripts/check-glossary.mjs` mechanically catches `_Avoid_` synonyms from [GLOSSARY.md](GLOSSARY.md) (`Widget`, `TauriBridge`, `IPC`, `FontStack`, `SplitEditor`, etc.).
 
-- Keep domain types and identifiers aligned with `GLOSSARY.md` (`Vault`, `Folder`, `NoteBlock`, `BentoGrid`, `BlockSize`, `GridSlot`, `BlockEditMode`, `EdgeSidebar`, `OpenBar`, `FontPairing`, `CoreBridge`).
+- Keep domain types and identifiers aligned with `GLOSSARY.md` (`Vault`, `Folder`, `NoteBlock`, `BlockEditMode`, `EdgeSidebar`, `OpenBar`, `FontPairing`, `CoreBridge`).
 - **Suppressing mechanical false positives:** `// glossary-ignore: <reason>` (inline or on the preceding line) is permitted only when an Apple SDK symbol, external dependency, or test fixture genuinely collides with a banned token. Never use it to silence domain drift.
 
 ---
@@ -35,7 +35,7 @@ Under [ADR-0002](docs/adr/0002-rust-authoritative-core-via-uniffi.md), `crates/k
 
 ---
 
-## 4. `Vault` Path Safety & RTL Layout (`ADR-0003`, `ADR-0004`)
+## 4. `Vault` Path Safety & RTL Layout (`ADR-0003`, `ADR-0006`)
 
 - **File I/O confinement:** All `Vault` file operations must sanitize **Folder** and **NoteBlock** filenames, reject `..` path traversal, and confine writes strictly within the configured `Vault` root directory.
 - **Native macOS RTL & directional layout:** Use SwiftUI leading/trailing layout primitives (`.leading`/`.trailing`, `.environment(\.layoutDirection, ...)` for `fa` vs `en` UI chrome) and AppKit/TextKit natural/RTL paragraph writing direction. Reserve explicit `.left`/`.right` strictly for physical screen-edge docking (`EdgeSide.left` / `EdgeSide.right`).
