@@ -222,6 +222,15 @@ pub struct FolderSummary {
     pub folder_path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct FileShortcut {
+    pub id: String,
+    pub display_name: String,
+    pub original_path: String,
+    pub is_image: bool,
+    pub bookmark_data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct NoteBlock {
     pub id: String,
@@ -239,6 +248,7 @@ pub struct NoteBlock {
     pub updated_at_ms: i64,
     pub formatted_date: String,
     pub file_path: String,
+    pub file_shortcuts: Vec<FileShortcut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -308,6 +318,9 @@ pub struct LocalizedStrings {
     pub moved_to_prefix: String,
     pub moved_to_trash_toast: String,
     pub undo_label: String,
+    pub missing_file_label: String,
+    pub open_file_label: String,
+    pub drop_here_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]

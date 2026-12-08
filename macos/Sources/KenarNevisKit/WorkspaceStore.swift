@@ -61,6 +61,9 @@ public final class WorkspaceStore: ObservableObject {
     public var revealInFinderHandler: (URL) -> Void = { url in
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
+    public var openFileHandler: (URL) -> Bool = { url in
+        NSWorkspace.shared.open(url)
+    }
 
     public init(
         configDir: String? = nil,
@@ -384,6 +387,133 @@ public final class WorkspaceStore: ObservableObject {
             ?? snapshot.blocks.first?.id
         focusedBlockId = createdId
         return createdId
+    }
+
+    @discardableResult
+    public func handleDroppedFilesOnStack(
+        _ urls: [URL],
+        atVisualIndex targetVisualIndex: UInt32? = nil
+    ) -> [String] {
+        var createdIds: [String] = []
+        var nextIndex = targetVisualIndex
+
+        for url in urls where url.isFileURL {
+            do {
+                let bookmarkData = try FileBookmarkManager.createBookmarkData(for: url)
+                let isImage = FileBookmarkManager.isImageFile(at: url)
+                let displayName = url.lastPathComponent
+                let beforeIds = Set(snapshot.blocks.map(\.id))
+
+                performMutation {
+                    try engine.createBlockWithFileShortcut(
+                        folderId: nil,
+                        displayName: displayName,
+                        originalPath: url.path,
+                        isImage: isImage,
+                        bookmarkData: bookmarkData,
+                        targetVisualIndex: nextIndex
+                    )
+                }
+                if lastErrorMessage == nil,
+                   let createdId = snapshot.blocks.first(where: { !beforeIds.contains($0.id) })?.id
+                {
+                    createdIds.append(createdId)
+                    focusedBlockId = createdId
+                    if let idx = nextIndex {
+                        nextIndex = idx + 1
+                    }
+                }
+            } catch {
+                lastErrorMessage = error.localizedDescription
+            }
+        }
+        return createdIds
+    }
+
+    public func handleDroppedFilesOnBlock(_ urls: [URL], blockId: String) {
+        for url in urls where url.isFileURL {
+            do {
+                let bookmarkData = try FileBookmarkManager.createBookmarkData(for: url)
+                let isImage = FileBookmarkManager.isImageFile(at: url)
+                let displayName = url.lastPathComponent
+
+                performMutation {
+                    try engine.addFileShortcut(
+                        blockId: blockId,
+                        displayName: displayName,
+                        originalPath: url.path,
+                        isImage: isImage,
+                        bookmarkData: bookmarkData
+                    )
+                }
+            } catch {
+                lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    @discardableResult
+    public func handleDroppedTextOrURL(
+        _ rawText: String,
+        atVisualIndex targetVisualIndex: UInt32? = nil
+    ) -> String? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let beforeIds = Set(snapshot.blocks.map(\.id))
+        performMutation {
+            try engine.createBlockAtIndex(
+                folderId: nil,
+                initialMarkdown: trimmed,
+                targetVisualIndex: targetVisualIndex
+            )
+        }
+        guard lastErrorMessage == nil else { return nil }
+        let createdId = snapshot.blocks.first(where: { !beforeIds.contains($0.id) })?.id
+        if let createdId {
+            focusedBlockId = createdId
+        }
+        return createdId
+    }
+
+    @discardableResult
+    public func openFileShortcut(
+        _ shortcut: FileShortcut,
+        inBlock blockId: String
+    ) -> FileBookmarkManager.Resolution {
+        let resolution = FileBookmarkManager.openLinkedFile(
+            from: shortcut.bookmarkData,
+            openHandler: openFileHandler
+        )
+        refreshFileShortcutIfStale(shortcut, inBlock: blockId, resolution: resolution)
+        return resolution
+    }
+
+    public func refreshFileShortcutIfStale(
+        _ shortcut: FileShortcut,
+        inBlock blockId: String,
+        resolution: FileBookmarkManager.Resolution
+    ) {
+        guard case let .resolved(url, isStale, refreshedBookmarkData) = resolution,
+              isStale,
+              let freshData = refreshedBookmarkData
+        else {
+            return
+        }
+        performMutation {
+            try engine.updateFileShortcutBookmark(
+                blockId: blockId,
+                shortcutId: shortcut.id,
+                displayName: url.lastPathComponent,
+                originalPath: url.path,
+                bookmarkData: freshData
+            )
+        }
+    }
+
+    public func removeFileShortcut(_ shortcutId: String, fromBlock blockId: String) {
+        performMutation {
+            try engine.removeFileShortcut(blockId: blockId, shortcutId: shortcutId)
+        }
     }
 
     public func updateBlockMarkdown(_ blockId: String, markdown: String) {

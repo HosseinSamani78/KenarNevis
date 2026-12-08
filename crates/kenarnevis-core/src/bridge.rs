@@ -151,6 +151,91 @@ impl KenarNevisEngine {
             .create_block(folder_id.as_deref(), &initial_markdown)
     }
 
+    pub fn create_block_at_index(
+        &self,
+        folder_id: Option<String>,
+        initial_markdown: String,
+        target_visual_index: Option<u32>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .create_block_at_index(folder_id.as_deref(), &initial_markdown, target_visual_index)
+    }
+
+    pub fn create_block_with_file_shortcut(
+        &self,
+        folder_id: Option<String>,
+        display_name: String,
+        original_path: String,
+        is_image: bool,
+        bookmark_data: Vec<u8>,
+        target_visual_index: Option<u32>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .create_block_with_file_shortcut(
+                folder_id.as_deref(),
+                &display_name,
+                &original_path,
+                is_image,
+                bookmark_data,
+                target_visual_index,
+            )
+    }
+
+    pub fn add_file_shortcut(
+        &self,
+        block_id: String,
+        display_name: String,
+        original_path: String,
+        is_image: bool,
+        bookmark_data: Vec<u8>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .add_file_shortcut(
+                &block_id,
+                &display_name,
+                &original_path,
+                is_image,
+                bookmark_data,
+            )
+    }
+
+    pub fn update_file_shortcut_bookmark(
+        &self,
+        block_id: String,
+        shortcut_id: String,
+        display_name: String,
+        original_path: String,
+        bookmark_data: Vec<u8>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .update_file_shortcut_bookmark(
+                &block_id,
+                &shortcut_id,
+                &display_name,
+                &original_path,
+                bookmark_data,
+            )
+    }
+
+    pub fn remove_file_shortcut(
+        &self,
+        block_id: String,
+        shortcut_id: String,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.state
+            .write()
+            .expect("KenarNevisEngine lock poisoned")
+            .remove_file_shortcut(&block_id, &shortcut_id)
+    }
+
     pub fn update_block_markdown(
         &self,
         block_id: String,

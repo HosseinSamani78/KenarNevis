@@ -19,6 +19,7 @@ public struct NoteBlockCardView: View {
     @State private var isMovePopoverPresented = false
     @State private var shareAnchorView: NSView?
     @State private var intrinsicContentHeight: CGFloat = 0
+    @State private var attachmentsHeight: CGFloat = 0
     @FocusState private var isFooterControlFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -46,54 +47,139 @@ public struct NoteBlockCardView: View {
             || isFooterControlFocused
         let strings = store.snapshot.strings
         let globalFont = store.snapshot.settings.fontPairing
+        let hasShortcuts = !block.fileShortcuts.isEmpty
+        let effectiveAttachmentsHeight = hasShortcuts ? (attachmentsHeight + 8) : 0
+        let combinedIntrinsicHeight = intrinsicContentHeight + effectiveAttachmentsHeight
         let layout = NoteCardLayoutMetrics.resolve(
-            intrinsicContentHeight: intrinsicContentHeight,
+            intrinsicContentHeight: combinedIntrinsicHeight,
             cardWidth: cardWidth
         )
         let textAvailableWidth = max(40, cardWidth - (NoteCardLayoutMetrics.innerPadding * 2))
-
-        DualModeTextView(
-            markdown: block.markdown,
-            editMode: block.editMode,
-            globalPairing: globalFont,
-            blockOverride: block.fontOverride,
-            effectiveDirection: block.effectiveDirection,
-            tint: block.tint,
-            isDarkMode: colorScheme == .dark,
-            numeralKind: store.snapshot.settings.numeralKind,
-            isBlockFocused: isFocused,
-            isOverflowing: layout.isOverflowing,
-            availableWidth: textAvailableWidth,
-            shouldAcquireFirstResponder: store.editorFocusRequestBlockId == block.id,
-            onIntrinsicHeightChanged: { measured in
-                intrinsicContentHeight = measured
-            },
-            onFocusAcquired: {
-                isEditorFocused = true
-                if store.focusedBlockId != block.id {
-                    store.focusedBlockId = block.id
-                }
-                store.setTextInputFocus(true)
-            },
-            onFocusEnded: {
-                isEditorFocused = false
-                if store.focusedBlockId == block.id {
-                    store.setTextInputFocus(false)
-                }
-            },
-            onEditorFocusConsumed: {
-                store.consumeEditorFocusRequest(for: block.id)
-            },
-            onMarkdownChanged: { updated in
-                if updated != block.markdown {
-                    store.updateBlockMarkdown(block.id, markdown: updated)
-                }
-            },
-            onToggleChecklistLine: { lineIndex in
-                store.toggleChecklistLine(block.id, lineIndex: lineIndex)
-            }
+        let maxImagePreviewHeight = max(
+            80,
+            cardWidth - (NoteCardLayoutMetrics.innerPadding * 2) - 42
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        Group {
+            if hasShortcuts {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        DualModeTextView(
+                            markdown: block.markdown,
+                            editMode: block.editMode,
+                            globalPairing: globalFont,
+                            blockOverride: block.fontOverride,
+                            effectiveDirection: block.effectiveDirection,
+                            tint: block.tint,
+                            isDarkMode: colorScheme == .dark,
+                            numeralKind: store.snapshot.settings.numeralKind,
+                            isBlockFocused: isFocused,
+                            isOverflowing: false,
+                            availableWidth: textAvailableWidth,
+                            shouldAcquireFirstResponder: store.editorFocusRequestBlockId == block.id,
+                            onIntrinsicHeightChanged: { measured in
+                                intrinsicContentHeight = measured
+                            },
+                            onFocusAcquired: {
+                                isEditorFocused = true
+                                if store.focusedBlockId != block.id {
+                                    store.focusedBlockId = block.id
+                                }
+                                store.setTextInputFocus(true)
+                            },
+                            onFocusEnded: {
+                                isEditorFocused = false
+                                if store.focusedBlockId == block.id {
+                                    store.setTextInputFocus(false)
+                                }
+                            },
+                            onEditorFocusConsumed: {
+                                store.consumeEditorFocusRequest(for: block.id)
+                            },
+                            onMarkdownChanged: { updated in
+                                if updated != block.markdown {
+                                    store.updateBlockMarkdown(block.id, markdown: updated)
+                                }
+                            },
+                            onToggleChecklistLine: { lineIndex in
+                                store.toggleChecklistLine(block.id, lineIndex: lineIndex)
+                            }
+                        )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: max(22, intrinsicContentHeight), alignment: .top)
+
+                        FileShortcutStripView(
+                            store: store,
+                            blockId: block.id,
+                            shortcuts: block.fileShortcuts,
+                            availableWidth: textAvailableWidth,
+                            maxImagePreviewHeight: maxImagePreviewHeight
+                        )
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear
+                                    .preference(key: ShortcutStripHeightKey.self, value: geo.size.height)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .scrollDisabled(!isFocused || !layout.isOverflowing)
+            } else {
+                DualModeTextView(
+                    markdown: block.markdown,
+                    editMode: block.editMode,
+                    globalPairing: globalFont,
+                    blockOverride: block.fontOverride,
+                    effectiveDirection: block.effectiveDirection,
+                    tint: block.tint,
+                    isDarkMode: colorScheme == .dark,
+                    numeralKind: store.snapshot.settings.numeralKind,
+                    isBlockFocused: isFocused,
+                    isOverflowing: layout.isOverflowing,
+                    availableWidth: textAvailableWidth,
+                    shouldAcquireFirstResponder: store.editorFocusRequestBlockId == block.id,
+                    onIntrinsicHeightChanged: { measured in
+                        intrinsicContentHeight = measured
+                    },
+                    onFocusAcquired: {
+                        isEditorFocused = true
+                        if store.focusedBlockId != block.id {
+                            store.focusedBlockId = block.id
+                        }
+                        store.setTextInputFocus(true)
+                    },
+                    onFocusEnded: {
+                        isEditorFocused = false
+                        if store.focusedBlockId == block.id {
+                            store.setTextInputFocus(false)
+                        }
+                    },
+                    onEditorFocusConsumed: {
+                        store.consumeEditorFocusRequest(for: block.id)
+                    },
+                    onMarkdownChanged: { updated in
+                        if updated != block.markdown {
+                            store.updateBlockMarkdown(block.id, markdown: updated)
+                        }
+                    },
+                    onToggleChecklistLine: { lineIndex in
+                        store.toggleChecklistLine(block.id, lineIndex: lineIndex)
+                    }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onPreferenceChange(ShortcutStripHeightKey.self) { measuredHeight in
+            if abs(attachmentsHeight - measuredHeight) > 0.5 {
+                attachmentsHeight = measuredHeight
+            }
+        }
+        .onChange(of: block.fileShortcuts.count) { _, newCount in
+            if newCount == 0 {
+                attachmentsHeight = 0
+            }
+        }
         .mask {
             bottomFadeMask(isOverflowing: layout.isOverflowing, isFooterVisible: isFooterVisible)
         }
@@ -136,6 +222,13 @@ public struct NoteBlockCardView: View {
                 isMovePopoverPresented = true
                 store.movePopoverBlockId = nil
             }
+        }
+    }
+
+    private struct ShortcutStripHeightKey: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+            value = max(value, nextValue())
         }
     }
 

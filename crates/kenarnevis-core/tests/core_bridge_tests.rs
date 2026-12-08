@@ -1121,3 +1121,265 @@ fn test_reorder_block_undo_restores_previous_order() {
         "undo must restore the exact previous block order"
     );
 }
+
+#[test]
+fn test_file_shortcut_create_append_refresh_remove_and_persist_across_reopen() {
+    let dir = tempdir().expect("create temp root");
+    let config_dir = dir.path().join("cfg");
+    let vault_dir = dir.path().join("vault");
+
+    let engine = KenarNevisEngine::open(
+        config_dir.to_string_lossy().into_owned(),
+        Some(vault_dir.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let pdf_bookmark = vec![0x62, 0x6F, 0x6F, 0x6B, 0x01, 0x02, 0x03];
+    let after_create = engine
+        .create_block_with_file_shortcut(
+            None,
+            "invoice.pages".into(),
+            "/Users/demo/The Project/invoice.pages".into(),
+            false,
+            pdf_bookmark.clone(),
+            None,
+        )
+        .expect("create block with file shortcut");
+
+    assert_eq!(
+        after_create.blocks.len(),
+        1,
+        "dropping one Finder file must create exactly one NoteBlock"
+    );
+    let created = &after_create.blocks[0];
+    assert_eq!(
+        created.title, "invoice.pages",
+        "dropped Finder file note must be titled with the file name"
+    );
+    assert_eq!(
+        created.file_shortcuts.len(),
+        1,
+        "created NoteBlock must hold one linked FileShortcut"
+    );
+    assert_eq!(
+        created.file_shortcuts[0].display_name, "invoice.pages",
+        "FileShortcut display_name must match the dropped filename"
+    );
+    assert_eq!(
+        created.file_shortcuts[0].original_path, "/Users/demo/The Project/invoice.pages",
+        "FileShortcut original_path must match the dropped source path"
+    );
+    assert!(
+        !created.file_shortcuts[0].is_image,
+        "non-image file shortcut must have is_image = false"
+    );
+    assert_eq!(
+        created.file_shortcuts[0].bookmark_data, pdf_bookmark,
+        "FileShortcut must preserve opaque security-scoped bookmark bytes verbatim"
+    );
+
+    // Append an image shortcut onto the existing note card.
+    let img_bookmark = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let after_append = engine
+        .add_file_shortcut(
+            created.id.clone(),
+            "mountains.png".into(),
+            "/Users/demo/The Project/mountains.png".into(),
+            true,
+            img_bookmark.clone(),
+        )
+        .expect("append image shortcut to existing block");
+
+    let updated = after_append
+        .blocks
+        .iter()
+        .find(|b| b.id == created.id)
+        .expect("updated block");
+    assert_eq!(
+        updated.file_shortcuts.len(),
+        2,
+        "appending a file to an existing note must preserve prior shortcuts"
+    );
+    assert!(
+        updated.file_shortcuts[1].is_image,
+        "appended PNG shortcut must be flagged as an image"
+    );
+    assert_eq!(
+        updated.file_shortcuts[1].display_name, "mountains.png",
+        "appended image shortcut must store its filename"
+    );
+    assert_eq!(
+        updated.file_shortcuts[1].bookmark_data, img_bookmark,
+        "appended image shortcut must store its opaque bookmark bytes"
+    );
+
+    // Vault must remain text-only (no binary image or dropped file copied into folder).
+    let folder_path = std::path::PathBuf::from(&after_append.folders[0].folder_path);
+    let folder_files: Vec<String> = fs::read_dir(&folder_path)
+        .expect("read folder dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        folder_files.iter().all(|name| name.ends_with(".md")),
+        "Vault folder must stay text-only; found non-markdown files: {folder_files:?}"
+    );
+
+    // Refresh stale bookmark after file move.
+    let refreshed_bookmark = vec![0x62, 0x6F, 0x6F, 0x6B, 0xFF, 0xEE];
+    let shortcut_id = updated.file_shortcuts[1].id.clone();
+    let after_refresh = engine
+        .update_file_shortcut_bookmark(
+            created.id.clone(),
+            shortcut_id.clone(),
+            "mountains-moved.png".into(),
+            "/Users/demo/Archive/mountains-moved.png".into(),
+            refreshed_bookmark.clone(),
+        )
+        .expect("refresh stale bookmark");
+    let refreshed_shortcut = after_refresh.blocks[0]
+        .file_shortcuts
+        .iter()
+        .find(|s| s.id == shortcut_id)
+        .expect("refreshed shortcut");
+    assert_eq!(
+        refreshed_shortcut.display_name, "mountains-moved.png",
+        "stale bookmark refresh must update display_name"
+    );
+    assert_eq!(
+        refreshed_shortcut.original_path, "/Users/demo/Archive/mountains-moved.png",
+        "stale bookmark refresh must update original_path"
+    );
+    assert_eq!(
+        refreshed_shortcut.bookmark_data, refreshed_bookmark,
+        "stale bookmark refresh must persist updated bookmark bytes"
+    );
+
+    // Duplicate must clone shortcuts with distinct IDs.
+    let after_dup = engine
+        .duplicate_block(created.id.clone())
+        .expect("duplicate block with shortcuts");
+    assert_eq!(
+        after_dup.blocks.len(),
+        2,
+        "duplicating a block must produce 2 blocks in the folder"
+    );
+    let dup = after_dup
+        .blocks
+        .iter()
+        .find(|b| b.id != created.id)
+        .expect("duplicated block");
+    assert_eq!(
+        dup.file_shortcuts.len(),
+        2,
+        "duplicated block must clone all file shortcuts"
+    );
+    assert_ne!(
+        dup.file_shortcuts[0].id, created.file_shortcuts[0].id,
+        "duplicated block shortcuts must have distinct UUIDs"
+    );
+
+    // Delete + undo must restore file_shortcuts.
+    let _ = engine
+        .delete_block(dup.id.clone())
+        .expect("delete duplicated block");
+    let after_undo = engine.undo_last_action().expect("undo delete");
+    let restored = after_undo
+        .blocks
+        .iter()
+        .find(|b| b.id == dup.id)
+        .expect("restored block");
+    assert_eq!(
+        restored.file_shortcuts.len(),
+        2,
+        "undoing delete must restore file shortcuts"
+    );
+
+    // Remove shortcut from original block.
+    let after_remove = engine
+        .remove_file_shortcut(created.id.clone(), shortcut_id)
+        .expect("remove shortcut");
+    let orig_after_remove = after_remove
+        .blocks
+        .iter()
+        .find(|b| b.id == created.id)
+        .expect("original block");
+    assert_eq!(
+        orig_after_remove.file_shortcuts.len(),
+        1,
+        "removing a shortcut must leave only the remaining shortcut"
+    );
+
+    // Reopen engine and verify opaque bookmark data persisted across relaunch.
+    drop(engine);
+    let reopened = KenarNevisEngine::open(
+        config_dir.to_string_lossy().into_owned(),
+        Some(vault_dir.to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("reopen vault");
+    let reopened_snap = reopened.snapshot();
+    let persisted_orig = reopened_snap
+        .blocks
+        .iter()
+        .find(|b| b.id == created.id)
+        .expect("persisted original block");
+    assert_eq!(
+        persisted_orig.file_shortcuts.len(),
+        1,
+        "remaining file shortcut must persist across engine reopen"
+    );
+    assert_eq!(
+        persisted_orig.file_shortcuts[0].bookmark_data, pdf_bookmark,
+        "opaque bookmark bytes must round-trip intact across engine reopen"
+    );
+}
+
+#[test]
+fn test_create_block_at_index_respects_pinned_boundary_and_gap_position() {
+    let dir = tempdir().expect("create temp root");
+    let engine = KenarNevisEngine::open(
+        dir.path().join("cfg").to_string_lossy().into_owned(),
+        Some(dir.path().join("vault").to_string_lossy().into_owned()),
+        false,
+    )
+    .expect("open vault");
+
+    let _ = engine.create_block(None, "# Unpinned B".into()).expect("B");
+    let _ = engine.create_block(None, "# Unpinned A".into()).expect("A");
+    let snap = engine
+        .create_block(None, "# Pinned Top".into())
+        .expect("pinned");
+    let pinned_id = snap.blocks[0].id.clone();
+    let _ = engine.toggle_block_pin(pinned_id.clone()).expect("pin");
+
+    // Dropping external text at visual index 0 must clamp below the pinned card (index 1).
+    let after_text_drop = engine
+        .create_block_at_index(None, "https://example.com".into(), Some(0))
+        .expect("drop URL at index 0");
+    assert_eq!(
+        after_text_drop.blocks[0].id, pinned_id,
+        "pinned card must remain at visual index 0"
+    );
+    assert_eq!(
+        after_text_drop.blocks[1].markdown, "https://example.com",
+        "dropped URL at index 0 must land right below pinned cards"
+    );
+
+    // Dropping a file at gap index 3 must place it at visual index 3.
+    let after_file_drop = engine
+        .create_block_with_file_shortcut(
+            None,
+            "diagram.png".into(),
+            "/tmp/diagram.png".into(),
+            true,
+            vec![1, 2, 3, 4],
+            Some(3),
+        )
+        .expect("drop file at index 3");
+    assert_eq!(
+        after_file_drop.blocks[3].title, "diagram.png",
+        "file dropped at gap index 3 must land at visual index 3"
+    );
+}

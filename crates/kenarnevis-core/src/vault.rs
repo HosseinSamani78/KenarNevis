@@ -5,8 +5,8 @@ use crate::markdown::{
 };
 use crate::models::{
     APP_SETTINGS_SCHEMA_VERSION, AccentTint, AppSettings, BlockEditMode, BlockFontOverride,
-    CoreError, FolderSortOrder, FolderSummary, NoteBlock, UiLocale, VAULT_LAYOUT_SCHEMA_VERSION,
-    WorkspaceSnapshot,
+    CoreError, FileShortcut, FolderSortOrder, FolderSummary, NoteBlock, UiLocale,
+    VAULT_LAYOUT_SCHEMA_VERSION, WorkspaceSnapshot,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,8 @@ struct PersistedBlockMeta {
     edit_mode: BlockEditMode,
     #[serde(default)]
     font_override: Option<BlockFontOverride>,
+    #[serde(default)]
+    file_shortcuts: Vec<FileShortcut>,
     created_at_ms: i64,
     updated_at_ms: i64,
 }
@@ -231,6 +233,9 @@ impl WorkspaceState {
                     .map(String::as_str)
                     .unwrap_or("");
                 content.to_lowercase().contains(&query_norm)
+                    || b.file_shortcuts
+                        .iter()
+                        .any(|s| s.display_name.to_lowercase().contains(&query_norm))
             })
             .collect();
 
@@ -458,6 +463,127 @@ impl WorkspaceState {
         folder_id: Option<&str>,
         initial_markdown: &str,
     ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.create_block_internal(folder_id, initial_markdown, Vec::new(), None)
+    }
+
+    pub fn create_block_at_index(
+        &mut self,
+        folder_id: Option<&str>,
+        initial_markdown: &str,
+        target_visual_index: Option<u32>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        self.create_block_internal(folder_id, initial_markdown, Vec::new(), target_visual_index)
+    }
+
+    pub fn create_block_with_file_shortcut(
+        &mut self,
+        folder_id: Option<&str>,
+        display_name: &str,
+        original_path: &str,
+        is_image: bool,
+        bookmark_data: Vec<u8>,
+        target_visual_index: Option<u32>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let trimmed_name = display_name.trim();
+        if trimmed_name.is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "file shortcut display_name must not be empty".into(),
+            });
+        }
+        let initial_markdown = format!("# {trimmed_name}");
+        let shortcut = FileShortcut {
+            id: Uuid::new_v4().to_string(),
+            display_name: trimmed_name.to_string(),
+            original_path: original_path.to_string(),
+            is_image,
+            bookmark_data,
+        };
+        self.create_block_internal(
+            folder_id,
+            &initial_markdown,
+            vec![shortcut],
+            target_visual_index,
+        )
+    }
+
+    pub fn add_file_shortcut(
+        &mut self,
+        block_id: &str,
+        display_name: &str,
+        original_path: &str,
+        is_image: bool,
+        bookmark_data: Vec<u8>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let trimmed_name = display_name.trim();
+        if trimmed_name.is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "file shortcut display_name must not be empty".into(),
+            });
+        }
+        let meta = self.find_block_mut(block_id)?;
+        meta.file_shortcuts.push(FileShortcut {
+            id: Uuid::new_v4().to_string(),
+            display_name: trimmed_name.to_string(),
+            original_path: original_path.to_string(),
+            is_image,
+            bookmark_data,
+        });
+        meta.updated_at_ms = Utc::now().timestamp_millis();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn update_file_shortcut_bookmark(
+        &mut self,
+        block_id: &str,
+        shortcut_id: &str,
+        display_name: &str,
+        original_path: &str,
+        bookmark_data: Vec<u8>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let meta = self.find_block_mut(block_id)?;
+        let shortcut = meta
+            .file_shortcuts
+            .iter_mut()
+            .find(|s| s.id == shortcut_id)
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("file shortcut '{shortcut_id}' not found on block '{block_id}'"),
+            })?;
+        let trimmed_name = display_name.trim();
+        if !trimmed_name.is_empty() {
+            shortcut.display_name = trimmed_name.to_string();
+        }
+        shortcut.original_path = original_path.to_string();
+        shortcut.bookmark_data = bookmark_data;
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn remove_file_shortcut(
+        &mut self,
+        block_id: &str,
+        shortcut_id: &str,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
+        let meta = self.find_block_mut(block_id)?;
+        let before_len = meta.file_shortcuts.len();
+        meta.file_shortcuts.retain(|s| s.id != shortcut_id);
+        if meta.file_shortcuts.len() == before_len {
+            return Err(CoreError::NotFound {
+                message: format!("file shortcut '{shortcut_id}' not found on block '{block_id}'"),
+            });
+        }
+        meta.updated_at_ms = Utc::now().timestamp_millis();
+        self.save_layout()?;
+        Ok(self.snapshot())
+    }
+
+    fn create_block_internal(
+        &mut self,
+        folder_id: Option<&str>,
+        initial_markdown: &str,
+        file_shortcuts: Vec<FileShortcut>,
+        target_visual_index: Option<u32>,
+    ) -> Result<WorkspaceSnapshot, CoreError> {
         let target_folder_id = folder_id
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| self.layout.active_folder_id.clone());
@@ -474,32 +600,59 @@ impl WorkspaceState {
         };
         let file_name = self.unique_note_file_name(&folder_dir, &base_stem)?;
 
-        // Shift existing unpinned blocks down by 1 so newly created blocks appear near the top.
-        for existing in &mut self.layout.blocks {
-            if existing.folder_id == target_folder_id && !existing.pinned {
-                existing.order_index += 1;
-            }
-        }
-
         let file_path = self.confined_note_path(&folder_dir, &file_name)?;
         write_atomic(&file_path, initial_markdown.as_bytes())?;
 
         let meta = PersistedBlockMeta {
             id: id.clone(),
-            folder_id: target_folder_id,
+            folder_id: target_folder_id.clone(),
             file_name,
             order_index: 0,
             pinned: false,
             tint: AccentTint::None,
             edit_mode: self.settings.default_edit_mode,
             font_override: None,
+            file_shortcuts,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         };
 
+        let mut folder_blocks: Vec<(String, bool, u32)> = self
+            .layout
+            .blocks
+            .iter()
+            .filter(|b| b.folder_id == target_folder_id)
+            .map(|b| (b.id.clone(), b.pinned, b.order_index))
+            .collect();
+        folder_blocks.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let pinned_count = folder_blocks.iter().filter(|b| b.1).count();
+        let insert_pos = match target_visual_index {
+            Some(visual_idx) => (visual_idx as usize)
+                .max(pinned_count)
+                .min(folder_blocks.len()),
+            None => pinned_count,
+        };
+        folder_blocks.insert(insert_pos, (id.clone(), false, 0));
+
         self.block_contents.insert(id, initial_markdown.to_string());
         self.layout.blocks.push(meta);
-        self.normalize_folder_order(&self.layout.active_folder_id.clone());
+
+        let rank_map: HashMap<String, u32> = folder_blocks
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (bid, _, _))| (bid, idx as u32))
+            .collect();
+        for block in &mut self.layout.blocks {
+            if let Some(&rank) = rank_map.get(&block.id) {
+                block.order_index = rank;
+            }
+        }
+
         self.save_layout()?;
         Ok(self.snapshot())
     }
@@ -725,6 +878,18 @@ impl WorkspaceState {
             source.order_index + 1
         };
 
+        let cloned_shortcuts: Vec<FileShortcut> = source
+            .file_shortcuts
+            .iter()
+            .map(|s| FileShortcut {
+                id: Uuid::new_v4().to_string(),
+                display_name: s.display_name.clone(),
+                original_path: s.original_path.clone(),
+                is_image: s.is_image,
+                bookmark_data: s.bookmark_data.clone(),
+            })
+            .collect();
+
         let duplicated = PersistedBlockMeta {
             id: new_id.clone(),
             folder_id: source.folder_id.clone(),
@@ -734,6 +899,7 @@ impl WorkspaceState {
             tint: source.tint,
             edit_mode: source.edit_mode,
             font_override: source.font_override.clone(),
+            file_shortcuts: cloned_shortcuts,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         };
@@ -1085,6 +1251,7 @@ impl WorkspaceState {
             updated_at_ms: meta.updated_at_ms,
             formatted_date,
             file_path,
+            file_shortcuts: meta.file_shortcuts.clone(),
         }
     }
 
@@ -1220,6 +1387,7 @@ impl WorkspaceState {
                             tint: AccentTint::None,
                             edit_mode: self.settings.default_edit_mode,
                             font_override: None,
+                            file_shortcuts: Vec::new(),
                             created_at_ms: now_ms,
                             updated_at_ms: now_ms,
                         });

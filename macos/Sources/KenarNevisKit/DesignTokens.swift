@@ -129,6 +129,8 @@ public enum NoteBlockSharePayload {
 public enum KenarMotion {
     public static let panelSpringResponse: Double = 0.35
     public static let panelSpringDamping: Double = 0.88
+    public static let dropGapSpringResponse: Double = 0.3
+    public static let dropGapSpringDamping: Double = 0.85
     public static let reduceMotionCrossfadeDuration: TimeInterval = 0.15
 
     public enum PanelTransitionStyle: Equatable, Sendable {
@@ -145,6 +147,19 @@ public enum KenarMotion {
             return .crossfade(duration: reduceMotionCrossfadeDuration)
         }
         return .spring(response: panelSpringResponse, damping: panelSpringDamping)
+    }
+
+    public static func dropGapTransitionStyle(reduceMotion: Bool) -> PanelTransitionStyle {
+        if reduceMotion {
+            return .crossfade(duration: reduceMotionCrossfadeDuration)
+        }
+        return .spring(response: dropGapSpringResponse, damping: dropGapSpringDamping)
+    }
+
+    public static func dropGap(reduceMotion: Bool) -> Animation {
+        reduceMotion
+            ? .easeInOut(duration: reduceMotionCrossfadeDuration)
+            : .spring(response: dropGapSpringResponse, dampingFraction: dropGapSpringDamping)
     }
 
     public static func tapTransition(reduceMotion: Bool) -> Animation {

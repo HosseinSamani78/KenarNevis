@@ -284,6 +284,9 @@ pub fn localized_strings(locale: UiLocale) -> LocalizedStrings {
             moved_to_prefix: "منتقل شد به".into(),
             moved_to_trash_toast: "به سطل زباله منتقل شد".into(),
             undo_label: "بازگردانی".into(),
+            missing_file_label: "فایل پیدا نشد".into(),
+            open_file_label: "باز کردن فایل".into(),
+            drop_here_label: "اینجا رها کنید".into(),
         },
         UiLocale::En => LocalizedStrings {
             app_name: "KenarNevis".into(),
@@ -352,6 +355,9 @@ pub fn localized_strings(locale: UiLocale) -> LocalizedStrings {
             moved_to_prefix: "Moved to".into(),
             moved_to_trash_toast: "Moved to Trash".into(),
             undo_label: "Undo".into(),
+            missing_file_label: "Missing file".into(),
+            open_file_label: "Open File".into(),
+            drop_here_label: "Drop here".into(),
         },
     }
 }
