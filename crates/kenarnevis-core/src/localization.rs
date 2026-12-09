@@ -31,25 +31,6 @@ const PERSIAN_MONTHS_EN: [&str; 12] = [
     "Esfand",
 ];
 
-const GREGORIAN_MONTHS_EN: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-const GREGORIAN_MONTHS_FA: [&str; 12] = [
-    "ژانویه",
-    "فوریه",
-    "مارس",
-    "آوریل",
-    "مه",
-    "ژوئن",
-    "ژوئیه",
-    "اوت",
-    "سپتامبر",
-    "اکتبر",
-    "نوامبر",
-    "دسامبر",
-];
-
 /// Convert ASCII digits (`0..9`) and Eastern Arabic digits (`٠..٩`) into Persian digits (`۰..۹`).
 pub fn to_persian_numerals(input: &str) -> String {
     input
@@ -179,37 +160,6 @@ pub fn format_civil_datetime(
         }
         (CalendarKind::Gregorian, UiLocale::En) => {
             format!("{gd:02}/{gm:02}/{gy:04}, {hour:02}:{minute:02}")
-        }
-    };
-    apply_numeral_kind(&raw, numerals)
-}
-
-pub fn format_civil_date(
-    gy: i32,
-    gm: u32,
-    gd: u32,
-    calendar: CalendarKind,
-    numerals: NumeralKind,
-    locale: UiLocale,
-) -> String {
-    let raw = match (calendar, locale) {
-        (CalendarKind::Jalali, UiLocale::Fa) => {
-            let (jy, jm, jd) = gregorian_to_jalali(gy, gm, gd);
-            let month_name = PERSIAN_MONTHS_FA[jm.saturating_sub(1).min(11) as usize];
-            format!("{jd} {month_name} {jy}")
-        }
-        (CalendarKind::Jalali, UiLocale::En) => {
-            let (jy, jm, jd) = gregorian_to_jalali(gy, gm, gd);
-            let month_name = PERSIAN_MONTHS_EN[jm.saturating_sub(1).min(11) as usize];
-            format!("{jd} {month_name} {jy}")
-        }
-        (CalendarKind::Gregorian, UiLocale::Fa) => {
-            let month_name = GREGORIAN_MONTHS_FA[gm.saturating_sub(1).min(11) as usize];
-            format!("{gd} {month_name} {gy}")
-        }
-        (CalendarKind::Gregorian, UiLocale::En) => {
-            let month_name = GREGORIAN_MONTHS_EN[gm.saturating_sub(1).min(11) as usize];
-            format!("{month_name} {gd}, {gy}")
         }
     };
     apply_numeral_kind(&raw, numerals)
@@ -378,29 +328,6 @@ mod tests {
             (1405, 9, 17),
             "2026-12-08 should map to 17 Azar 1405"
         );
-    }
-
-    #[test]
-    fn test_format_civil_date_persian_and_english() {
-        let fa_date = format_civil_date(
-            2026,
-            12,
-            8,
-            CalendarKind::Jalali,
-            NumeralKind::Persian,
-            UiLocale::Fa,
-        );
-        assert_eq!(fa_date, "۱۷ آذر ۱۴۰۵");
-
-        let en_greg = format_civil_date(
-            2026,
-            12,
-            8,
-            CalendarKind::Gregorian,
-            NumeralKind::Latin,
-            UiLocale::En,
-        );
-        assert_eq!(en_greg, "Dec 8, 2026");
     }
 
     #[test]

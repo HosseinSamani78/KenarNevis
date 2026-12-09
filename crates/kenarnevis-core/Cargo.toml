@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Authoritative Rust domain, Vault persistence, and 2-column BentoGrid engine for KenarNevis on macOS"
+description = "Authoritative Rust domain, Vault persistence, and single-column NoteBlock stack engine for KenarNevis on macOS"
 
 [lib]
 name = "kenarnevis_core"
