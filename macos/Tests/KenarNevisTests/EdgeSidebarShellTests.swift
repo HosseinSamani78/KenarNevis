@@ -1588,7 +1588,7 @@ final class EdgeSidebarShellTests: XCTestCase {
         var draggingSourceOperationMask: NSDragOperation { .copy }
         var draggingLocation: NSPoint { .zero }
         var draggedImageLocation: NSPoint { .zero }
-        var draggedImage: NSImage? { nil }
+        nonisolated var draggedImage: NSImage? { nil }
         var draggingSource: Any? { nil }
         var draggingSequenceNumber: Int { 1 }
         var animatesToDestination: Bool = false

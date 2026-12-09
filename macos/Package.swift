@@ -4,6 +4,9 @@ import PackageDescription
 
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let rustLibSearchPath = "\(packageRoot)/Libraries"
+let handAuthoredSwiftSettings: [SwiftSetting] = [
+    .unsafeFlags(["-warnings-as-errors"]),
+]
 
 let package = Package(
     name: "KenarNevis",
@@ -35,6 +38,7 @@ let package = Package(
             resources: [
                 .copy("../../Resources/Fonts"),
             ],
+            swiftSettings: handAuthoredSwiftSettings,
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
@@ -45,12 +49,14 @@ let package = Package(
         .executableTarget(
             name: "KenarNevis",
             dependencies: ["KenarNevisKit"],
-            path: "Sources/KenarNevisApp"
+            path: "Sources/KenarNevisApp",
+            swiftSettings: handAuthoredSwiftSettings
         ),
         .testTarget(
             name: "KenarNevisTests",
             dependencies: ["KenarNevisKit"],
-            path: "Tests/KenarNevisTests"
+            path: "Tests/KenarNevisTests",
+            swiftSettings: handAuthoredSwiftSettings
         ),
     ],
     swiftLanguageModes: [.v5]
