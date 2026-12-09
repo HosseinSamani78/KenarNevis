@@ -958,10 +958,7 @@ final class EdgeSidebarShellTests: XCTestCase {
 
         // 2. OpenBar click reveals EdgeSidebar through the live OpenBar view's press action.
         let openBarView = try XCTUnwrap(
-            NSApplication.shared.windows
-                .filter { $0.isVisible && $0.frame.contains(controller.openBarCapsuleFrame) }
-                .compactMap(\.contentView)
-                .last(where: { $0.accessibilityLabel() == controller.openBarAccessibilityLabel }),
+            findVisibleOpenBarInteractionView(for: controller),
             "Visible OpenBar interaction view must be mounted at openBarCapsuleFrame on launch"
         )
         XCTAssertTrue(
@@ -1019,5 +1016,755 @@ final class EdgeSidebarShellTests: XCTestCase {
             store.isSidebarVisible,
             "File drag toward screen edge after launch must reveal EdgeSidebar"
         )
+    }
+
+    private func findVisibleOpenBarInteractionView(for controller: EdgePanelController) -> NSView? {
+        NSApplication.shared.windows
+            .filter { $0.isVisible && $0.frame.contains(controller.openBarCapsuleFrame) }
+            .compactMap(\.contentView)
+            .last(where: { $0.accessibilityLabel() == controller.openBarAccessibilityLabel })
+    }
+
+    @discardableResult
+    private func pumpMainRunLoopUntil(
+        timeout: TimeInterval = 1.2,
+        step: TimeInterval = 0.008,
+        onTick: (() -> Void)? = nil,
+        condition: () -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(step))
+            onTick?()
+            if condition() {
+                return true
+            }
+        }
+        return condition()
+    }
+
+    func testStandardMotionShowAnimatesFromOffscreenOnBothEdgesWithOpenBarTracking() throws {
+        let (root, store) = try makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let screen = try XCTUnwrap(EdgePanelController.activeScreen())
+        let controller = EdgePanelController(store: store) {
+            EdgeSidebarRootView(store: store)
+        }
+        defer {
+            controller.hideSidebar(reduceMotionOverride: true)
+            controller.panel.orderOut(nil)
+        }
+
+        for side in [EdgeSide.right, EdgeSide.left] {
+            store.updateSettings { settings in
+                settings.edgeSide = side
+                settings.showOpenBar = true
+            }
+            controller.hideSidebar(reduceMotionOverride: true)
+            controller.panel.orderOut(nil)
+            store.isSidebarVisible = false
+
+            let width = EdgePanelController.resolvedSidebarWidth(
+                settings: store.snapshot.settings,
+                displayId: EdgePanelController.displayIdentifier(for: screen),
+                visibleFrame: screen.visibleFrame
+            )
+            let expectedOpen = EdgePanelController.computeFrame(
+                for: screen,
+                side: side,
+                width: width,
+                open: true
+            )
+            let expectedClosed = EdgePanelController.computeFrame(
+                for: screen,
+                side: side,
+                width: width,
+                open: false
+            )
+
+            controller.showSidebar(reduceMotionOverride: false)
+            XCTAssertEqual(
+                controller.lastTransitionStyle,
+                .spring(response: 0.35, damping: 0.88),
+                "Standard motion show on \(side) edge must select the 0.35 / 0.88 spring"
+            )
+            XCTAssertEqual(
+                controller.panel.frame.minX,
+                expectedClosed.minX,
+                accuracy: 0.5,
+                "Standard motion show on \(side) edge must begin from the offscreen closed frame"
+            )
+            XCTAssertTrue(
+                controller.isSpringAnimationActive,
+                "Display-link spring must start immediately on \(side)-edge standard-motion show"
+            )
+
+            var observedMidFlightTracking = false
+            let settled = pumpMainRunLoopUntil(timeout: 1.2, onTick: {
+                let pFrame = controller.panel.frame
+                let cFrame = controller.openBarCapsuleFrame
+                switch side {
+                case .right:
+                    if pFrame.minX < screen.frame.maxX - 16 && pFrame.minX > expectedOpen.minX + 12 {
+                        observedMidFlightTracking = true
+                        XCTAssertEqual(
+                            pFrame.minX - cFrame.maxX,
+                            6,
+                            accuracy: 0.5,
+                            "Right-edge OpenBar must track 6pt outside EdgeSidebar inner edge mid-show"
+                        )
+                    }
+                case .left:
+                    if pFrame.maxX > screen.frame.minX + 16 && pFrame.maxX < expectedOpen.maxX - 12 {
+                        observedMidFlightTracking = true
+                        XCTAssertEqual(
+                            cFrame.minX - pFrame.maxX,
+                            6,
+                            accuracy: 0.5,
+                            "Left-edge OpenBar must track 6pt outside EdgeSidebar inner edge mid-show"
+                        )
+                    }
+                }
+            }) {
+                !controller.isSpringAnimationActive
+            }
+
+            XCTAssertTrue(
+                settled,
+                "Standard-motion show on \(side) edge must drive display-link spring to completion even when starting offscreen"
+            )
+            XCTAssertTrue(
+                observedMidFlightTracking,
+                "Standard-motion show on \(side) edge must advance through intermediate display-link frames with OpenBar tracking"
+            )
+            XCTAssertTrue(controller.panel.isVisible, "EdgeSidebar must remain visible once open on \(side) edge")
+            XCTAssertEqual(
+                controller.panel.frame.minX,
+                expectedOpen.minX,
+                accuracy: 0.5,
+                "EdgeSidebar must settle at its 8pt-inset open position on \(side) edge"
+            )
+
+            let finalCapsule = controller.openBarCapsuleFrame
+            switch side {
+            case .right:
+                XCTAssertEqual(
+                    expectedOpen.minX - finalCapsule.maxX,
+                    6,
+                    accuracy: 0.5,
+                    "Settled right-edge OpenBar must sit 6pt outside EdgeSidebar inner edge"
+                )
+            case .left:
+                XCTAssertEqual(
+                    finalCapsule.minX - expectedOpen.maxX,
+                    6,
+                    accuracy: 0.5,
+                    "Settled left-edge OpenBar must sit 6pt outside EdgeSidebar inner edge"
+                )
+            }
+        }
+    }
+
+    private func isWindowOnScreenInWindowServer(windowNumber: Int) -> Bool {
+        guard windowNumber > 0,
+              let infoList = CGWindowListCopyWindowInfo(
+                  [.optionOnScreenOnly, .excludeDesktopElements],
+                  kCGNullWindowID
+              ) as? [[String: Any]]
+        else {
+            return false
+        }
+        return infoList.contains { entry in
+            (entry[kCGWindowNumber as String] as? Int) == windowNumber
+        }
+    }
+
+    func testStandardMotionHideOrdersPanelOutOfWindowServerOnScreenExitAndRestoresCollapsedOpenBar() throws {
+        let (root, store) = try makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let screen = try XCTUnwrap(EdgePanelController.activeScreen())
+        let controller = EdgePanelController(store: store) {
+            EdgeSidebarRootView(store: store)
+        }
+        defer {
+            controller.hideSidebar(reduceMotionOverride: true)
+            controller.panel.orderOut(nil)
+        }
+
+        for side in [EdgeSide.right, EdgeSide.left] {
+            store.updateSettings { settings in
+                settings.edgeSide = side
+                settings.showOpenBar = true
+            }
+
+            // Open first with standard motion so hide begins from a fully settled, WindowServer-visible panel.
+            controller.showSidebar(reduceMotionOverride: false)
+            XCTAssertTrue(
+                pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+                "Standard-motion show must settle before testing standard-motion hide on \(side) edge"
+            )
+            XCTAssertTrue(
+                controller.panel.isVisible,
+                "EdgeSidebar must be visible after standard-motion show on \(side) edge"
+            )
+            let windowNumber = controller.panel.windowNumber
+            XCTAssertGreaterThan(windowNumber, 0, "Visible EdgeSidebar panel must own a WindowServer windowNumber")
+            XCTAssertTrue(
+                isWindowOnScreenInWindowServer(windowNumber: windowNumber),
+                "Open EdgeSidebar must appear in WindowServer's onscreen window list before hiding"
+            )
+
+            let openStartFrame = controller.panel.frame
+            controller.hideSidebar(reduceMotionOverride: false)
+            XCTAssertFalse(store.isSidebarVisible, "store.isSidebarVisible must flip false immediately on hide")
+            XCTAssertEqual(
+                controller.lastTransitionStyle,
+                .spring(response: 0.35, damping: 0.88),
+                "Standard-motion hide on \(side) edge must use 0.35 / 0.88 spring"
+            )
+            XCTAssertTrue(
+                controller.isSpringAnimationActive,
+                "Display-link spring must run during standard-motion hide on \(side) edge"
+            )
+
+            var observedMidHideTracking = false
+            let finished = pumpMainRunLoopUntil(timeout: 1.2, onTick: {
+                let pFrame = controller.panel.frame
+                let cFrame = controller.openBarCapsuleFrame
+                if controller.panel.isVisible {
+                    switch side {
+                    case .right:
+                        XCTAssertLessThan(
+                            pFrame.minX,
+                            screen.frame.maxX,
+                            "Right-edge EdgeSidebar must be ordered out as soon as it exits screen.frame.maxX rather than lingering alive offscreen"
+                        )
+                        if pFrame.minX > openStartFrame.minX + 12 && pFrame.minX < screen.frame.maxX - 16 {
+                            observedMidHideTracking = true
+                            XCTAssertEqual(
+                                pFrame.minX - cFrame.maxX,
+                                6,
+                                accuracy: 0.5,
+                                "Right-edge OpenBar must track 6pt outside EdgeSidebar inner edge mid-hide"
+                            )
+                        }
+                    case .left:
+                        XCTAssertGreaterThan(
+                            pFrame.maxX,
+                            screen.frame.minX,
+                            "Left-edge EdgeSidebar must be ordered out as soon as it exits screen.frame.minX rather than lingering alive offscreen"
+                        )
+                        if pFrame.maxX < openStartFrame.maxX - 12 && pFrame.maxX > screen.frame.minX + 16 {
+                            observedMidHideTracking = true
+                            XCTAssertEqual(
+                                cFrame.minX - pFrame.maxX,
+                                6,
+                                accuracy: 0.5,
+                                "Left-edge OpenBar must track 6pt outside EdgeSidebar inner edge mid-hide"
+                            )
+                        }
+                    }
+                }
+            }) {
+                !controller.isSpringAnimationActive
+            }
+
+            XCTAssertTrue(finished, "Standard-motion hide on \(side) edge must finish and invalidate its display link")
+            XCTAssertTrue(observedMidHideTracking, "Standard-motion hide on \(side) edge must smoothly slide off with OpenBar tracking")
+            XCTAssertFalse(controller.panel.isVisible, "Hidden EdgeSidebar must be ordered out (isVisible == false)")
+            XCTAssertFalse(
+                isWindowOnScreenInWindowServer(windowNumber: windowNumber),
+                "Hidden EdgeSidebar must be completely removed from WindowServer's onscreen window list so no offscreen surface flashes between Spaces"
+            )
+
+            let collapsedCapsule = controller.openBarCapsuleFrame
+            switch side {
+            case .right:
+                XCTAssertEqual(
+                    screen.frame.maxX - collapsedCapsule.maxX,
+                    2,
+                    accuracy: 0.5,
+                    "Right-edge OpenBar must settle back 2pt from the screen edge after hide"
+                )
+            case .left:
+                XCTAssertEqual(
+                    collapsedCapsule.minX - screen.frame.minX,
+                    2,
+                    accuracy: 0.5,
+                    "Left-edge OpenBar must settle back 2pt from the screen edge after hide"
+                )
+            }
+        }
+    }
+
+    func testStandardMotionShowHideCyclesAndMidFlightReversalsConvergeWithoutStaleOrderOut() throws {
+        let (root, store) = try makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let screen = try XCTUnwrap(EdgePanelController.activeScreen())
+        store.updateSettings { settings in
+            settings.edgeSide = .right
+            settings.showOpenBar = true
+        }
+
+        let controller = EdgePanelController(store: store) {
+            EdgeSidebarRootView(store: store)
+        }
+        defer {
+            controller.hideSidebar(reduceMotionOverride: true)
+            controller.panel.orderOut(nil)
+        }
+
+        let width = EdgePanelController.resolvedSidebarWidth(
+            settings: store.snapshot.settings,
+            displayId: EdgePanelController.displayIdentifier(for: screen),
+            visibleFrame: screen.visibleFrame
+        )
+        let expectedOpen = EdgePanelController.computeFrame(
+            for: screen,
+            side: .right,
+            width: width,
+            open: true
+        )
+        let expectedClosed = EdgePanelController.computeFrame(
+            for: screen,
+            side: .right,
+            width: width,
+            open: false
+        )
+
+        // Start standard-motion show, then interrupt mid-flight with hide, then interrupt mid-hide with show.
+        controller.showSidebar(reduceMotionOverride: false)
+        let reachedMidShow = pumpMainRunLoopUntil(timeout: 0.8) {
+            let x = controller.panel.frame.minX
+            return x < screen.frame.maxX - 40 && x > expectedOpen.minX + 40
+        }
+        XCTAssertTrue(reachedMidShow, "Panel must reach mid-flight onscreen position during show")
+        let midShowX = controller.panel.frame.minX
+
+        // Interrupt mid-show with standard-motion hide.
+        controller.hideSidebar(reduceMotionOverride: false)
+        XCTAssertEqual(
+            controller.panel.frame.minX,
+            midShowX,
+            accuracy: 1.0,
+            "Interrupting show with hide must preserve current on-screen frame without jumping"
+        )
+        XCTAssertTrue(
+            controller.isSpringAnimationActive,
+            "Display link must remain active immediately after mid-show hide reversal"
+        )
+
+        // Advance a few frames into the hide reversal while still onscreen, then reverse back to show.
+        let movedTowardEdge = pumpMainRunLoopUntil(timeout: 0.4) {
+            let x = controller.panel.frame.minX
+            return controller.panel.isVisible && x > expectedOpen.minX + 60 && x < screen.frame.maxX - 20
+        }
+        XCTAssertTrue(movedTowardEdge, "Panel must remain onscreen while reversing toward the edge")
+        let midHideX = controller.panel.frame.minX
+
+        controller.showSidebar(reduceMotionOverride: false)
+        XCTAssertLessThan(
+            controller.panel.frame.minX,
+            expectedClosed.minX - 15,
+            "Interrupting mid-hide with show must reverse from live position rather than resetting to closedRect"
+        )
+        XCTAssertEqual(
+            controller.panel.frame.minX,
+            midHideX,
+            accuracy: 1.0,
+            "Interrupting hide with show must preserve current on-screen position"
+        )
+
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+            "Reversed show spring must converge and stop display link"
+        )
+        XCTAssertTrue(store.isSidebarVisible, "Sidebar must remain marked visible after mid-hide show reversal")
+        XCTAssertTrue(
+            controller.panel.isVisible,
+            "Stale hide generation must never order out a newly revealed EdgeSidebar"
+        )
+        XCTAssertTrue(
+            isWindowOnScreenInWindowServer(windowNumber: controller.panel.windowNumber),
+            "Reversed EdgeSidebar must remain onscreen in WindowServer"
+        )
+        XCTAssertEqual(
+            controller.panel.frame.minX,
+            expectedOpen.minX,
+            accuracy: 0.5,
+            "Reversed show spring must settle at openRect"
+        )
+        XCTAssertEqual(
+            expectedOpen.minX - controller.openBarCapsuleFrame.maxX,
+            6,
+            accuracy: 0.5,
+            "OpenBar must settle 6pt outside EdgeSidebar inner edge after reversal"
+        )
+
+        // Run another full standard-motion hide -> show -> hide cycle to verify the clock never wedges.
+        let winNum = controller.panel.windowNumber
+        controller.hideSidebar(reduceMotionOverride: false)
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+            "Post-reversal standard-motion hide must complete"
+        )
+        XCTAssertFalse(controller.panel.isVisible, "Post-reversal hide must order panel out")
+        XCTAssertFalse(
+            isWindowOnScreenInWindowServer(windowNumber: winNum),
+            "Post-reversal hide must remove panel from WindowServer onscreen list"
+        )
+
+        controller.showSidebar(reduceMotionOverride: false)
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+            "Second full standard-motion show cycle must complete without wedging"
+        )
+        XCTAssertTrue(controller.panel.isVisible, "Second full show cycle must reveal panel")
+        XCTAssertEqual(
+            controller.panel.frame.minX,
+            expectedOpen.minX,
+            accuracy: 0.5,
+            "Second full show cycle must settle at openRect"
+        )
+
+        controller.hideSidebar(reduceMotionOverride: false)
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+            "Final standard-motion hide cycle must complete without wedging"
+        )
+        XCTAssertFalse(controller.panel.isVisible, "Final hide cycle must order panel out")
+        XCTAssertFalse(
+            isWindowOnScreenInWindowServer(windowNumber: controller.panel.windowNumber),
+            "Final hide cycle must remove panel from WindowServer onscreen list"
+        )
+        XCTAssertEqual(
+            screen.frame.maxX - controller.openBarCapsuleFrame.maxX,
+            2,
+            accuracy: 0.5,
+            "Final hide cycle must restore OpenBar 2pt from screen edge"
+        )
+    }
+
+    func testHorizontalOpenBarResizeInterruptsInFlightTransitionsWithoutStaleOrderOutOrDesync() throws {
+        let (root, store) = try makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let screen = try XCTUnwrap(EdgePanelController.activeScreen())
+        store.updateSettings { settings in
+            settings.edgeSide = .right
+            settings.showOpenBar = true
+        }
+
+        let controller = EdgePanelController(store: store) {
+            EdgeSidebarRootView(store: store)
+        }
+        defer {
+            controller.hideSidebar(reduceMotionOverride: true)
+            controller.panel.orderOut(nil)
+        }
+
+        // 1. Interrupt an in-flight standard-motion hide with horizontal OpenBar drag-resize reveal.
+        //    Widen to 360pt first so mid-hide exposed span (>= 220pt) can take over smoothly at the live inner edge without jumping.
+        controller.persistSidebarWidth(
+            360,
+            forDisplayId: EdgePanelController.displayIdentifier(for: screen),
+            visibleFrame: screen.visibleFrame
+        )
+        controller.showSidebar(reduceMotionOverride: false)
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+            "Initial standard-motion show must complete before resize-interruption test"
+        )
+
+        controller.hideSidebar(reduceMotionOverride: false)
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 0.5) {
+                let minX = controller.panel.frame.minX
+                let exposed = screen.visibleFrame.maxX - 8 - minX
+                return controller.panel.isVisible && exposed >= 235 && exposed <= 325
+            },
+            "Standard-motion hide must advance mid-flight while keeping >= 220pt onscreen before OpenBar drag-resize interruption"
+        )
+        let midHideInnerEdgeMinX = controller.panel.frame.minX
+        let liveTakeoverWidth = screen.visibleFrame.maxX - 8 - midHideInnerEdgeMinX
+
+        controller.beginLiveWidthResize()
+        XCTAssertFalse(
+            controller.isSpringAnimationActive,
+            "Beginning OpenBar live width resize must immediately stop the in-flight spring"
+        )
+        XCTAssertTrue(store.isSidebarVisible, "Horizontal OpenBar resize during hide must reveal EdgeSidebar")
+        XCTAssertEqual(
+            controller.panel.frame.minX,
+            midHideInnerEdgeMinX,
+            accuracy: 1.0,
+            "Beginning horizontal resize mid-hide must take over smoothly at the live inner edge without teleporting"
+        )
+        controller.updateLiveWidthResize(horizontalDelta: -20)
+        // Release 30pt further left on mouseUp to verify endLiveWidthResize syncs OpenBar to the final frame.
+        controller.endLiveWidthResize(horizontalDelta: -50)
+
+        XCTAssertTrue(controller.panel.isVisible, "Panel must remain visible after horizontal OpenBar resize")
+        XCTAssertEqual(
+            controller.panel.frame.width,
+            liveTakeoverWidth + 50,
+            accuracy: 1.0,
+            "Dragging OpenBar 50pt left on right edge must widen smoothly from the live takeover width"
+        )
+        XCTAssertEqual(
+            controller.panel.frame.minX - controller.openBarCapsuleFrame.maxX,
+            6,
+            accuracy: 0.5,
+            "Ending OpenBar horizontal resize must sync OpenBar 6pt outside the final resized panel edge"
+        )
+
+        // 2. Interrupt an in-flight Reduce Motion crossfade hide via horizontal OpenBar drag-resize
+        //    and verify the fading animation is cancelled and stale completion never orders out or dims the panel.
+        controller.hideSidebar(reduceMotionOverride: true)
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.04))
+
+        controller.beginLiveWidthResize()
+        controller.updateLiveWidthResize(horizontalDelta: -10)
+        controller.endLiveWidthResize(horizontalDelta: -10)
+
+        // Wait past the 150ms crossfade duration so any stale animation/completion has fired.
+        let deadline = Date().addingTimeInterval(0.25)
+        while Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertTrue(store.isSidebarVisible, "Sidebar must stay marked visible after crossfade hide interruption")
+        XCTAssertTrue(
+            controller.panel.isVisible,
+            "Stale Reduce Motion hide completion must not order out EdgeSidebar after OpenBar resize reveal"
+        )
+        XCTAssertEqual(
+            controller.panel.alphaValue,
+            1.0,
+            accuracy: 0.01,
+            "Revealing via OpenBar resize during a crossfade hide must cancel alpha fade and restore alpha 1.0"
+        )
+
+        // 3. Subsequent standard-motion hide still slides off and orders out cleanly.
+        let winNum = controller.panel.windowNumber
+        controller.hideSidebar(reduceMotionOverride: false)
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+            "Standard-motion hide following resize reveal must complete"
+        )
+        XCTAssertFalse(controller.panel.isVisible, "Hide following resize reveal must order panel out")
+        XCTAssertFalse(
+            isWindowOnScreenInWindowServer(windowNumber: winNum),
+            "Hide following resize reveal must remove panel from WindowServer onscreen list"
+        )
+
+        // 4. Interrupting an in-flight standard-motion show via horizontal resize snaps cleanly without freezing half-offscreen.
+        controller.showSidebar(reduceMotionOverride: false)
+        XCTAssertTrue(controller.isSpringAnimationActive, "Show spring must be active before mid-show resize")
+        controller.beginLiveWidthResize()
+        XCTAssertFalse(controller.isSpringAnimationActive, "Beginning resize mid-show must stop spring")
+        let snappedOpen = EdgePanelController.computeFrame(
+            for: screen,
+            side: .right,
+            width: controller.panel.frame.width,
+            open: true
+        )
+        XCTAssertEqual(
+            controller.panel.frame.minX,
+            snappedOpen.minX,
+            accuracy: 0.5,
+            "Beginning resize mid-show must align panel to open frame rather than freezing half-offscreen"
+        )
+        controller.endLiveWidthResize(horizontalDelta: 0)
+    }
+
+    @MainActor
+    private final class StubFileDraggingInfo: NSObject, NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggingLocation: NSPoint { .zero }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        var animatesToDestination: Bool = false
+        var draggingFormation: NSDraggingFormation = .default
+        var numberOfValidItemsForDrop: Int = 1
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+        init(pasteboard: NSPasteboard) {
+            self.draggingPasteboard = pasteboard
+        }
+
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func enumerateDraggingItems(
+            options enumOpts: NSDraggingItemEnumerationOptions = [],
+            for view: NSView?,
+            classes classArray: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+            using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
+        func resetSpringLoading() {}
+    }
+
+    func testAllDocumentedShowTriggersDriveStandardMotionSpringToOpenPosition() throws {
+        let (root, isolatedStore) = try makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let coordinator = AppCoordinator(
+            storeFactory: { isolatedStore },
+            reduceMotionProvider: { false }
+        )
+        defer {
+            coordinator.panelController?.hideSidebar(reduceMotionOverride: true)
+            coordinator.panelController?.panel.orderOut(nil)
+            coordinator.applicationWillTerminate(
+                Notification(name: NSApplication.willTerminateNotification)
+            )
+        }
+
+        coordinator.applicationDidFinishLaunching(
+            Notification(name: NSApplication.didFinishLaunchingNotification)
+        )
+
+        let store = try XCTUnwrap(coordinator.store)
+        let controller = try XCTUnwrap(coordinator.panelController)
+        let screen = try XCTUnwrap(EdgePanelController.activeScreen())
+        let width = EdgePanelController.resolvedSidebarWidth(
+            settings: store.snapshot.settings,
+            displayId: EdgePanelController.displayIdentifier(for: screen),
+            visibleFrame: screen.visibleFrame
+        )
+        let expectedOpen = EdgePanelController.computeFrame(
+            for: screen,
+            side: store.snapshot.settings.edgeSide,
+            width: width,
+            open: true
+        )
+
+        func assertStandardMotionShowCompletes(triggerName: String) {
+            XCTAssertTrue(store.isSidebarVisible, "\(triggerName) must mark sidebar visible")
+            XCTAssertEqual(
+                controller.lastTransitionStyle,
+                .spring(response: 0.35, damping: 0.88),
+                "\(triggerName) must use standard-motion spring"
+            )
+            XCTAssertTrue(
+                pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+                "\(triggerName) must drive display-link spring to completion"
+            )
+            XCTAssertTrue(controller.panel.isVisible, "\(triggerName) must leave panel visible")
+            XCTAssertEqual(
+                controller.panel.frame.minX,
+                expectedOpen.minX,
+                accuracy: 0.5,
+                "\(triggerName) must settle EdgeSidebar at openRect"
+            )
+            XCTAssertEqual(
+                expectedOpen.minX - controller.openBarCapsuleFrame.maxX,
+                6,
+                accuracy: 0.5,
+                "\(triggerName) must settle OpenBar 6pt outside EdgeSidebar inner edge"
+            )
+        }
+
+        func hideWithStandardMotion(before nextTrigger: String) {
+            let winNum = controller.panel.windowNumber
+            controller.hideSidebar()
+            XCTAssertTrue(
+                pumpMainRunLoopUntil(timeout: 1.2) { !controller.isSpringAnimationActive },
+                "Standard-motion hide before \(nextTrigger) must complete"
+            )
+            XCTAssertFalse(
+                controller.panel.isVisible,
+                "Hide before \(nextTrigger) must order panel out"
+            )
+            XCTAssertFalse(
+                isWindowOnScreenInWindowServer(windowNumber: winNum),
+                "Hide before \(nextTrigger) must remove panel from WindowServer onscreen list"
+            )
+        }
+
+        // 1. Menu bar toggle
+        let statusButton = try XCTUnwrap(coordinator.statusItem?.button)
+        statusButton.performClick(nil)
+        assertStandardMotionShowCompletes(triggerName: "Menu bar toggle")
+        hideWithStandardMotion(before: "OpenBar click")
+
+        // 2. OpenBar click
+        let openBarView = try XCTUnwrap(
+            findVisibleOpenBarInteractionView(for: controller),
+            "Visible OpenBar interaction view must be mounted before OpenBar click trigger"
+        )
+        XCTAssertTrue(
+            openBarView.accessibilityPerformPress(),
+            "Pressing OpenBar interaction view must invoke toggle action"
+        )
+        assertStandardMotionShowCompletes(triggerName: "OpenBar click")
+        hideWithStandardMotion(before: "Global shortcut ⌥⌘N")
+
+        // 3. Global shortcut ⌥⌘N
+        coordinator.hotkeyRegistrar.triggerRegisteredHotkey()
+        assertStandardMotionShowCompletes(triggerName: "Global shortcut ⌥⌘N")
+        hideWithStandardMotion(before: "Screen-edge hover dwell")
+
+        // 4. Screen-edge hover dwell (>= 300ms)
+        let rightEdgePoint = NSPoint(x: screen.frame.maxX - 1, y: screen.frame.midY)
+        _ = controller.handlePointerActivity(
+            mouseLocation: rightEdgePoint,
+            screenFrame: screen.frame,
+            isFileDragActive: false,
+            now: 200.0
+        )
+        let hoverAction = controller.handlePointerActivity(
+            mouseLocation: rightEdgePoint,
+            screenFrame: screen.frame,
+            isFileDragActive: false,
+            now: 200.35
+        )
+        XCTAssertEqual(
+            hoverAction,
+            .reveal,
+            "Dwelling >= 300ms at anchor edge must return .reveal under standard motion"
+        )
+        assertStandardMotionShowCompletes(triggerName: "Screen-edge hover dwell")
+        hideWithStandardMotion(before: "File drag toward anchor edge")
+
+        // 5a. Dragging a file toward the anchor edge
+        let dragAction = controller.handlePointerActivity(
+            mouseLocation: NSPoint(x: screen.frame.maxX - 8, y: screen.frame.midY),
+            screenFrame: screen.frame,
+            isFileDragActive: true,
+            now: 210.0
+        )
+        XCTAssertEqual(
+            dragAction,
+            .reveal,
+            "Approaching anchor edge during file drag must return .reveal under standard motion"
+        )
+        assertStandardMotionShowCompletes(triggerName: "File drag toward anchor edge")
+
+        // 5b. Dragging a file onto OpenBar while a standard-motion hide is mid-flight must reverse back open.
+        controller.hideSidebar()
+        XCTAssertTrue(
+            pumpMainRunLoopUntil(timeout: 0.5) {
+                controller.panel.isVisible && controller.panel.frame.minX > expectedOpen.minX + 30
+            },
+            "Standard-motion hide must advance mid-flight before testing OpenBar file-drag reversal"
+        )
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        pb.writeObjects([root as NSURL])
+        let dragOp = openBarView.draggingEntered(StubFileDraggingInfo(pasteboard: pb))
+        XCTAssertEqual(
+            dragOp,
+            .copy,
+            "Dragging file URLs onto OpenBar mid-hide must return .copy drag operation"
+        )
+        assertStandardMotionShowCompletes(triggerName: "File drag onto OpenBar mid-hide")
     }
 }

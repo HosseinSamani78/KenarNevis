@@ -11,13 +11,21 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
     internal let hotkeyRegistrar = GlobalHotkeyRegistrar()
     internal private(set) var statusItem: NSStatusItem?
     private let storeFactory: () throws -> WorkspaceStore
+    private let reduceMotionProvider: () -> Bool
 
     public convenience override init() {
-        self.init(storeFactory: { try WorkspaceStore() })
+        self.init(
+            storeFactory: { try WorkspaceStore() },
+            reduceMotionProvider: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        )
     }
 
-    internal init(storeFactory: @escaping () throws -> WorkspaceStore) {
+    internal init(
+        storeFactory: @escaping () throws -> WorkspaceStore,
+        reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    ) {
         self.storeFactory = storeFactory
+        self.reduceMotionProvider = reduceMotionProvider
         super.init()
     }
 
@@ -30,7 +38,10 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
         do {
             let ws = try storeFactory()
             self.store = ws
-            let controller = EdgePanelController(store: ws) {
+            let controller = EdgePanelController(
+                store: ws,
+                reduceMotionProvider: reduceMotionProvider
+            ) {
                 EdgeSidebarRootView(store: ws)
             }
             self.panelController = controller

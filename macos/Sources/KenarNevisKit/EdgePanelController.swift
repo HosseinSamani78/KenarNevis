@@ -72,6 +72,7 @@ public final class EdgePanelController: NSObject {
     private let sidebarPanel: EdgeSidebarPanel
     private let store: WorkspaceStore
     private let openBar: OpenBarController
+    private let reduceMotionProvider: () -> Bool
     private let innerEdgeResizeView: InnerEdgeResizeView
     private var innerEdgePinConstraint: NSLayoutConstraint?
     private var globalMouseMonitor: Any?
@@ -88,19 +89,33 @@ public final class EdgePanelController: NSObject {
     private var hoverRevealMachine = EdgeHoverRevealStateMachine()
     private var hoverDwellTimer: Timer?
 
-    private var activeSpring: EdgePanelSpringState?
-    private var springTargetFrame: NSRect = .zero
+    private struct ActiveSpringTransition {
+        var spring: EdgePanelSpringState
+        var targetFrame: NSRect
+        var targetScreen: NSScreen
+        var edgeSide: EdgeSide
+        var hideGenerationOnSettle: UInt64?
+    }
+
+    private var activeSpringTransition: ActiveSpringTransition?
     private var springDisplayLink: CADisplayLink?
+    private var springDisplayLinkScreenId: String?
     private var lastDisplayLinkTimestamp: CFTimeInterval?
-    private var pendingHideGeneration: UInt64?
+    private var activeSidebarScreen: NSScreen?
 
     public private(set) var lastTransitionStyle: KenarMotion.PanelTransitionStyle?
+    var isSpringAnimationActive: Bool { springDisplayLink != nil }
     public var isOpenBarVisible: Bool { openBar.isVisible }
     public var openBarAccessibilityLabel: String { openBar.accessibilityLabel }
     public var openBarCapsuleFrame: NSRect { openBar.capsuleFrame }
 
-    public init<Content: View>(store: WorkspaceStore, @ViewBuilder content: () -> Content) {
+    public init<Content: View>(
+        store: WorkspaceStore,
+        reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
+        @ViewBuilder content: () -> Content
+    ) {
         self.store = store
+        self.reduceMotionProvider = reduceMotionProvider
 
         let p = EdgeSidebarPanel(
             contentRect: NSRect(x: 0, y: 0, width: KenarChromeMetrics.defaultSidebarWidth, height: 740),
@@ -116,6 +131,7 @@ public final class EdgePanelController: NSObject {
         p.becomesKeyOnlyIfNeeded = true
         p.hidesOnDeactivate = false
         p.isMovableByWindowBackground = false
+        p.animationBehavior = .none
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let rootContainer = NSView(frame: NSRect(origin: .zero, size: p.frame.size))
@@ -186,7 +202,8 @@ public final class EdgePanelController: NSObject {
             self?.endLiveWidthResize(horizontalDelta: deltaX)
         }
         self.openBar.onFileDragReveal = { [weak self] in
-            self?.showSidebar()
+            guard let self, !self.store.isSidebarVisible else { return }
+            self.showSidebar()
         }
         self.sidebarPanel.onResignKey = { [weak self] in
             self?.store.handleTextInputFocusEnded()
@@ -294,7 +311,7 @@ public final class EdgePanelController: NSObject {
     public func showSidebar(reduceMotionOverride: Bool? = nil) {
         guard let screen = Self.activeScreen() else { return }
         hideGeneration &+= 1
-        pendingHideGeneration = nil
+        activeSpringTransition?.hideGenerationOnSettle = nil
         store.reloadFromDisk()
 
         let settings = store.snapshot.settings
@@ -317,34 +334,45 @@ public final class EdgePanelController: NSObject {
         )
 
         let wasVisible = panel.isVisible
-        let reduceMotion = reduceMotionOverride
-            ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let targetScreenId = Self.displayIdentifier(for: screen)
+        let previousScreenId = resolvedActiveSidebarScreen().map(Self.displayIdentifier(for:))
+        let switchedDisplay = previousScreenId != nil && previousScreenId != targetScreenId
+        if switchedDisplay {
+            stopSpringAnimation()
+        }
+        let reduceMotion = reduceMotionOverride ?? reduceMotionProvider()
         lastTransitionStyle = KenarMotion.panelTransitionStyle(reduceMotion: reduceMotion)
 
         endTextInputFocus()
+        activeSidebarScreen = screen
         store.isSidebarVisible = true
 
         if reduceMotion {
             stopSpringAnimation()
             panel.setFrame(openRect, display: false)
-            if !wasVisible {
-                panel.alphaValue = 0.0
+            if !wasVisible || switchedDisplay {
+                cancelPanelAlphaAnimation(resetTo: 0.0)
             }
             panel.orderFrontRegardless()
-            syncOpenBarVisibility()
+            syncOpenBarVisibility(targetScreen: screen)
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = KenarMotion.reduceMotionCrossfadeDuration
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().alphaValue = 1.0
             }
         } else {
-            panel.alphaValue = 1.0
-            if !wasVisible {
+            cancelPanelAlphaAnimation(resetTo: 1.0)
+            if !wasVisible || switchedDisplay {
                 panel.setFrame(closedRect, display: false)
             }
             panel.orderFrontRegardless()
-            syncOpenBarVisibility()
-            startOrRetargetSpring(to: openRect, hideGenerationOnSettle: nil)
+            syncOpenBarVisibility(targetScreen: screen)
+            startOrRetargetSpring(
+                to: openRect,
+                on: screen,
+                edgeSide: settings.edgeSide,
+                hideGenerationOnSettle: nil
+            )
         }
     }
 
@@ -356,10 +384,10 @@ public final class EdgePanelController: NSObject {
         store.isSidebarVisible = false
         store.isSettingsPresented = false
 
-        let screen = panel.screen ?? Self.activeScreen()
-        guard let screen else {
+        guard let screen = resolvedSidebarScreen() else {
             stopSpringAnimation()
             panel.orderOut(nil)
+            activeSidebarScreen = nil
             syncOpenBarVisibility()
             return
         }
@@ -377,12 +405,12 @@ public final class EdgePanelController: NSObject {
             open: false
         )
 
-        let reduceMotion = reduceMotionOverride
-            ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceMotion = reduceMotionOverride ?? reduceMotionProvider()
         lastTransitionStyle = KenarMotion.panelTransitionStyle(reduceMotion: reduceMotion)
 
         if reduceMotion {
             stopSpringAnimation()
+            let screenId = Self.displayIdentifier(for: screen)
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = KenarMotion.reduceMotionCrossfadeDuration
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -394,17 +422,38 @@ public final class EdgePanelController: NSObject {
                     }
                     self.panel.orderOut(nil)
                     self.panel.alphaValue = 1.0
-                    self.syncOpenBarVisibility()
+                    self.activeSidebarScreen = nil
+                    let matchedScreen = NSScreen.screens.first { Self.displayIdentifier(for: $0) == screenId }
+                    self.syncOpenBarVisibility(targetScreen: matchedScreen)
                 }
             }
         } else {
-            startOrRetargetSpring(to: closedRect, hideGenerationOnSettle: currentGen)
+            cancelPanelAlphaAnimation(resetTo: 1.0)
+            if !panel.isVisible || Self.hasPanelExitedScreen(
+                panel.frame,
+                screenFrame: screen.frame,
+                side: settings.edgeSide
+            ) {
+                stopSpringAnimation()
+                panel.orderOut(nil)
+                panel.setFrame(closedRect, display: false)
+                activeSidebarScreen = nil
+                syncOpenBarVisibility(targetScreen: screen)
+                return
+            }
+            startOrRetargetSpring(
+                to: closedRect,
+                on: screen,
+                edgeSide: settings.edgeSide,
+                hideGenerationOnSettle: currentGen
+            )
         }
     }
 
     public func applyUpdatedChromeSettings(_ settings: AppSettings) {
         updateInnerEdgeResizeAnchor(for: settings.edgeSide)
-        if store.isSidebarVisible, let screen = panel.screen ?? Self.activeScreen() {
+        if store.isSidebarVisible, let screen = resolvedSidebarScreen() {
+            activeSidebarScreen = screen
             let width = Self.resolvedSidebarWidth(
                 settings: settings,
                 displayId: Self.displayIdentifier(for: screen),
@@ -416,13 +465,22 @@ public final class EdgePanelController: NSObject {
                 width: width,
                 open: true
             )
-            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let reduceMotion = reduceMotionProvider()
             if reduceMotion {
                 stopSpringAnimation()
                 panel.setFrame(target, display: true)
             } else {
-                startOrRetargetSpring(to: target, hideGenerationOnSettle: nil)
+                startOrRetargetSpring(
+                    to: target,
+                    on: screen,
+                    edgeSide: settings.edgeSide,
+                    hideGenerationOnSettle: nil
+                )
             }
+        } else if !store.isSidebarVisible && activeSpringTransition != nil {
+            stopSpringAnimation()
+            panel.orderOut(nil)
+            activeSidebarScreen = nil
         }
         syncOpenBarVisibility()
     }
@@ -490,15 +548,58 @@ public final class EdgePanelController: NSObject {
         innerEdgePinConstraint = pin
     }
 
-    private func beginLiveWidthResize() {
-        guard let screen = (store.isSidebarVisible ? panel.screen : nil) ?? Self.activeScreen() else { return }
+    private static func exposedSidebarSpan(
+        of panelFrame: NSRect,
+        in visibleFrame: NSRect,
+        side: EdgeSide
+    ) -> CGFloat {
+        let inset = KenarChromeMetrics.outerInset
+        return switch side {
+        case .right:
+            visibleFrame.maxX - inset - panelFrame.minX
+        case .left:
+            panelFrame.maxX - (visibleFrame.minX + inset)
+        }
+    }
+
+    func beginLiveWidthResize() {
+        let wasSpringActive = activeSpringTransition != nil
+        let wasPanelVisible = panel.isVisible
+        guard let screen = resolvedActiveSidebarScreen()
+            ?? (store.isSidebarVisible ? panel.screen : nil)
+            ?? Self.activeScreen()
+        else { return }
+
+        hideGeneration &+= 1
         stopSpringAnimation()
+        cancelPanelAlphaAnimation(resetTo: 1.0)
+        activeSidebarScreen = screen
 
         let settings = store.snapshot.settings
         let displayId = Self.displayIdentifier(for: screen)
         let startWidth: CGFloat
-        if store.isSidebarVisible {
+        let shouldSnapOpenFrame: Bool
+
+        if wasPanelVisible && wasSpringActive {
+            let exposed = Self.exposedSidebarSpan(
+                of: panel.frame,
+                in: screen.visibleFrame,
+                side: settings.edgeSide
+            )
+            if exposed > 0 {
+                startWidth = Self.clampedSidebarWidth(exposed, visibleFrame: screen.visibleFrame)
+            } else {
+                startWidth = Self.resolvedSidebarWidth(
+                    settings: settings,
+                    displayId: displayId,
+                    visibleFrame: screen.visibleFrame
+                )
+            }
+            store.isSidebarVisible = true
+            shouldSnapOpenFrame = true
+        } else if store.isSidebarVisible {
             startWidth = panel.frame.width
+            shouldSnapOpenFrame = false
         } else {
             startWidth = Self.resolvedSidebarWidth(
                 settings: settings,
@@ -506,16 +607,19 @@ public final class EdgePanelController: NSObject {
                 visibleFrame: screen.visibleFrame
             )
             store.isSidebarVisible = true
+            shouldSnapOpenFrame = true
+        }
+
+        if shouldSnapOpenFrame {
             let frame = Self.computeFrame(
                 for: screen,
                 side: settings.edgeSide,
                 width: startWidth,
                 open: true
             )
-            panel.alphaValue = 1.0
             panel.setFrame(frame, display: true)
             panel.orderFrontRegardless()
-            syncOpenBarVisibility()
+            syncOpenBarVisibility(targetScreen: screen)
         }
 
         activeResizeScreen = screen
@@ -523,7 +627,7 @@ public final class EdgePanelController: NSObject {
     }
 
     private func applyResizedWidth(horizontalDelta: CGFloat) -> (screen: NSScreen, width: CGFloat, frame: NSRect)? {
-        guard let screen = activeResizeScreen ?? panel.screen ?? Self.activeScreen(),
+        guard let screen = resolvedSidebarScreen(preferring: activeResizeScreen),
               let startWidth = activeResizeStartWidth
         else { return nil }
         let settings = store.snapshot.settings
@@ -540,20 +644,21 @@ public final class EdgePanelController: NSObject {
             open: true
         )
         panel.setFrame(nextFrame, display: true)
-        return (screen, nextWidth, nextFrame)
+        return (screen, nextWidth, panel.frame)
     }
 
-    private func updateLiveWidthResize(horizontalDelta: CGFloat) {
+    func updateLiveWidthResize(horizontalDelta: CGFloat) {
         guard let result = applyResizedWidth(horizontalDelta: horizontalDelta) else { return }
-        syncOpenBarTracking(panelFrame: result.frame, isSidebarOpen: true)
+        syncOpenBarTracking(panelFrame: result.frame, isSidebarOpen: true, targetScreen: result.screen)
     }
 
-    private func endLiveWidthResize(horizontalDelta: CGFloat) {
+    func endLiveWidthResize(horizontalDelta: CGFloat) {
         defer {
             activeResizeScreen = nil
             activeResizeStartWidth = nil
         }
         guard let result = applyResizedWidth(horizontalDelta: horizontalDelta) else { return }
+        syncOpenBarVisibility(targetScreen: result.screen)
         persistSidebarWidth(
             result.width,
             forDisplayId: Self.displayIdentifier(for: result.screen),
@@ -600,34 +705,122 @@ public final class EdgePanelController: NSObject {
         return NSRect(x: x, y: y, width: width, height: height)
     }
 
-    private func startOrRetargetSpring(to targetRect: NSRect, hideGenerationOnSettle: UInt64?) {
-        springTargetFrame = targetRect
-        pendingHideGeneration = hideGenerationOnSettle
+    private func resolvedActiveSidebarScreen() -> NSScreen? {
+        guard let activeSidebarScreen, NSScreen.screens.contains(activeSidebarScreen) else {
+            return nil
+        }
+        return activeSidebarScreen
+    }
 
-        if var existing = activeSpring {
+    private func resolvedSidebarScreen(preferring preferred: NSScreen? = nil) -> NSScreen? {
+        if let preferred, NSScreen.screens.contains(preferred) {
+            return preferred
+        }
+        return resolvedActiveSidebarScreen() ?? panel.screen ?? Self.activeScreen()
+    }
+
+    private func cancelPanelAlphaAnimation(resetTo alpha: CGFloat = 1.0) {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            panel.animator().alphaValue = alpha
+        }
+        panel.alphaValue = alpha
+    }
+
+    private static func hasPanelExitedScreen(
+        _ frame: NSRect,
+        screenFrame: NSRect,
+        side: EdgeSide
+    ) -> Bool {
+        switch side {
+        case .right:
+            frame.minX >= screenFrame.maxX
+        case .left:
+            frame.maxX <= screenFrame.minX
+        }
+    }
+
+    private func completeHideSpringIfCurrent(
+        settleHideGen: UInt64?,
+        closedFrame: NSRect,
+        targetScreen: NSScreen?
+    ) {
+        stopSpringAnimation()
+        if let settleHideGen,
+           hideGeneration == settleHideGen,
+           !store.isSidebarVisible
+        {
+            panel.orderOut(nil)
+            panel.setFrame(closedFrame, display: false)
+            activeSidebarScreen = nil
+        }
+        syncOpenBarVisibility(targetScreen: targetScreen)
+    }
+
+    private func startOrRetargetSpring(
+        to targetRect: NSRect,
+        on targetScreen: NSScreen,
+        edgeSide: EdgeSide,
+        hideGenerationOnSettle: UInt64?
+    ) {
+        var spring: EdgePanelSpringState
+        if var existing = activeSpringTransition?.spring {
             existing.retarget(to: Double(targetRect.origin.x))
-            activeSpring = existing
+            spring = existing
         } else {
-            let startX = Double(panel.frame.origin.x)
-            activeSpring = EdgePanelSpringState(
-                position: startX,
+            spring = EdgePanelSpringState(
+                position: Double(panel.frame.origin.x),
                 target: Double(targetRect.origin.x)
             )
         }
 
+        activeSpringTransition = ActiveSpringTransition(
+            spring: spring,
+            targetFrame: targetRect,
+            targetScreen: targetScreen,
+            edgeSide: edgeSide,
+            hideGenerationOnSettle: hideGenerationOnSettle
+        )
+
+        if spring.isSettled {
+            if hideGenerationOnSettle != nil && !store.isSidebarVisible {
+                completeHideSpringIfCurrent(
+                    settleHideGen: hideGenerationOnSettle,
+                    closedFrame: targetRect,
+                    targetScreen: targetScreen
+                )
+            } else {
+                stopSpringAnimation()
+                panel.setFrame(targetRect, display: true)
+                syncOpenBarVisibility(targetScreen: targetScreen)
+            }
+            return
+        }
+
+        let targetScreenId = Self.displayIdentifier(for: targetScreen)
+        if springDisplayLink != nil, springDisplayLinkScreenId != targetScreenId {
+            springDisplayLink?.invalidate()
+            springDisplayLink = nil
+            springDisplayLinkScreenId = nil
+            lastDisplayLinkTimestamp = nil
+        }
+
         if springDisplayLink == nil {
-            let link = panel.displayLink(target: self, selector: #selector(handleSpringFrame(_:)))
+            let link = targetScreen.displayLink(target: self, selector: #selector(handleSpringFrame(_:)))
             lastDisplayLinkTimestamp = nil
             link.add(to: .main, forMode: .common)
             springDisplayLink = link
+            springDisplayLinkScreenId = targetScreenId
         }
     }
 
     @objc private func handleSpringFrame(_ link: CADisplayLink) {
-        guard var spring = activeSpring else {
+        guard var transition = activeSpringTransition else {
             stopSpringAnimation()
             return
         }
+
+        let targetScreen = resolvedSidebarScreen(preferring: transition.targetScreen)
 
         let now = link.timestamp
         let dt: TimeInterval
@@ -638,51 +831,72 @@ public final class EdgePanelController: NSObject {
         }
         lastDisplayLinkTimestamp = now
 
-        let nextX = spring.step(deltaTime: dt)
-        activeSpring = spring
+        let nextX = transition.spring.step(deltaTime: dt)
+        activeSpringTransition = transition
 
-        var frame = springTargetFrame
+        let targetFrame = transition.targetFrame
+        let settleHideGen = transition.hideGenerationOnSettle
+        let side = transition.edgeSide
+        let isHiding = settleHideGen != nil && !store.isSidebarVisible
+
+        var frame = targetFrame
         frame.origin.x = CGFloat(nextX)
-        panel.setFrame(frame, display: true)
-        syncOpenBarTracking(panelFrame: frame, isSidebarOpen: true)
 
-        if spring.isSettled {
-            let settleHideGen = pendingHideGeneration
-            stopSpringAnimation()
-            panel.setFrame(springTargetFrame, display: true)
-
-            if let settleHideGen,
-               hideGeneration == settleHideGen,
-               !store.isSidebarVisible
-            {
-                panel.orderOut(nil)
+        if isHiding {
+            let hasExited = { (candidate: NSRect) -> Bool in
+                targetScreen.map { Self.hasPanelExitedScreen(candidate, screenFrame: $0.frame, side: side) } ?? false
             }
-            syncOpenBarVisibility()
+            if !transition.spring.isSettled && !hasExited(frame) {
+                panel.setFrame(frame, display: true)
+            }
+            if transition.spring.isSettled || hasExited(frame) || hasExited(panel.frame) {
+                completeHideSpringIfCurrent(
+                    settleHideGen: settleHideGen,
+                    closedFrame: targetFrame,
+                    targetScreen: targetScreen
+                )
+            } else {
+                syncOpenBarTracking(panelFrame: panel.frame, isSidebarOpen: true, targetScreen: targetScreen)
+            }
+            return
+        }
+
+        panel.setFrame(frame, display: true)
+        syncOpenBarTracking(panelFrame: panel.frame, isSidebarOpen: true, targetScreen: targetScreen)
+
+        if transition.spring.isSettled {
+            stopSpringAnimation()
+            panel.setFrame(targetFrame, display: true)
+            syncOpenBarVisibility(targetScreen: targetScreen)
         }
     }
 
     private func stopSpringAnimation() {
         springDisplayLink?.invalidate()
         springDisplayLink = nil
+        springDisplayLinkScreenId = nil
         lastDisplayLinkTimestamp = nil
-        activeSpring = nil
-        pendingHideGeneration = nil
+        activeSpringTransition = nil
     }
 
-    private func syncOpenBarTracking(panelFrame: NSRect, isSidebarOpen: Bool) {
+    private func syncOpenBarTracking(
+        panelFrame: NSRect,
+        isSidebarOpen: Bool,
+        targetScreen: NSScreen? = nil
+    ) {
         let settings = store.snapshot.settings
         guard settings.showOpenBar else { return }
         openBar.reposition(
-            on: panel.screen ?? Self.activeScreen(),
+            on: resolvedSidebarScreen(preferring: targetScreen),
             panelFrame: isSidebarOpen ? panelFrame : nil,
             isSidebarOpen: isSidebarOpen
         )
     }
 
-    private func syncOpenBarVisibility() {
+    private func syncOpenBarVisibility(targetScreen: NSScreen? = nil) {
         let settings = store.snapshot.settings
         openBar.accessibilityLabel = store.snapshot.strings.openBarAccessibilityLabel
-        let targetScreen = panel.screen ?? Self.activeScreen()
+        let resolvedScreen = resolvedSidebarScreen(preferring: targetScreen)
         let trackedFrame: NSRect? = if store.isSidebarVisible {
             panel.frame
         } else {
@@ -694,7 +908,7 @@ public final class EdgePanelController: NSObject {
             panelFrame: trackedFrame,
             isSidebarOpen: store.isSidebarVisible,
             visible: settings.showOpenBar,
-            targetScreen: targetScreen
+            targetScreen: resolvedScreen
         )
     }
 
@@ -1100,9 +1314,10 @@ public final class EdgePanelController: NSObject {
         )
     }
 
-    private static func activeScreen() -> NSScreen? {
+    static func activeScreen() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
         return NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+            ?? NSScreen.screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(mouse) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
     }

@@ -152,6 +152,7 @@ public final class OpenBarController {
         p.backgroundColor = .clear
         p.hasShadow = false
         p.level = .floating
+        p.animationBehavior = .none
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         self.panel = p
 
@@ -173,7 +174,9 @@ public final class OpenBarController {
         interactionView.onVerticalDragBegan = { [weak self] in
             guard let self else { return }
             self.verticalDragStartCapsuleMinY = self.capsuleFrame.minY
-            self.verticalDragPanelFrame = self.activeReferencePanelFrame(on: self.panel.screen ?? Self.activeScreen())
+            self.verticalDragPanelFrame = self.activeReferencePanelFrame(
+                on: self.panel.screen ?? EdgePanelController.activeScreen()
+            )
         }
         interactionView.onVerticalDragChanged = { [weak self] deltaY in
             _ = self?.applyVerticalDrag(deltaY: deltaY)
@@ -193,8 +196,7 @@ public final class OpenBarController {
             self?.onHorizontalResizeEnded?(deltaX)
         }
         interactionView.onFileDragEntered = { [weak self] in
-            guard let self, !self.isSidebarOpen else { return }
-            self.onFileDragReveal?()
+            self?.onFileDragReveal?()
         }
     }
 
@@ -206,7 +208,7 @@ public final class OpenBarController {
         )
         verticalOffsetFraction = fraction
         reposition(
-            on: panel.screen ?? Self.activeScreen(),
+            on: panel.screen ?? EdgePanelController.activeScreen(),
             panelFrame: trackedPanelFrame,
             isSidebarOpen: isSidebarOpen
         )
@@ -238,7 +240,7 @@ public final class OpenBarController {
         panelFrame: NSRect? = nil,
         isSidebarOpen: Bool? = nil
     ) {
-        guard let screen = targetScreen ?? Self.activeScreen() else { return }
+        guard let screen = targetScreen ?? EdgePanelController.activeScreen() else { return }
         let openState = isSidebarOpen ?? self.isSidebarOpen
         let effectivePanelFrame = panelFrame ?? self.trackedPanelFrame
         self.trackedPanelFrame = effectivePanelFrame
@@ -370,13 +372,6 @@ public final class OpenBarController {
             width: max(capsule.width, maxX - minX),
             height: max(capsule.height, maxY - minY)
         )
-    }
-
-    private static func activeScreen() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
     }
 }
 
