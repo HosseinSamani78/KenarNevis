@@ -1885,7 +1885,8 @@ public struct DualModeTextView: NSViewRepresentable {
                 effectiveDirection: effectiveDirection,
                 tint: tint,
                 isDarkMode: isDarkMode,
-                numeralKind: numeralKind
+                numeralKind: numeralKind,
+                searchQuery: searchQuery
             )
             let maxLen = textView.textStorage?.length ?? 0
             let clampedLoc = min(selected.location, maxLen)

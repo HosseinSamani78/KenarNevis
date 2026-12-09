@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import KenarNevisKit
 import KenarNevisCoreBindings
@@ -708,6 +709,137 @@ final class CardDragAndKeyboardTests: XCTestCase {
                 highlightedRanges.count,
                 3,
                 "Expected all 3 case-insensitive occurrences of 'alpha' to be highlighted in \(mode) mode"
+            )
+        }
+    }
+
+    @MainActor
+    func testMountedDualModeTextViewAppliesUpdatesAndClearsSearchHighlightsLive() throws {
+        let pairing = FontPairing(
+            persianFamily: "Vazirmatn",
+            latinFamily: "SF Pro Text",
+            fontSize: 14.5,
+            lineSpacing: 1.35,
+            writingDirection: .auto
+        )
+        let markdown = "# Project Alpha\nReview alpha notes and ALPHA checklist."
+
+        func makeEditor(mode: BlockEditMode, searchQuery: String) -> DualModeTextView {
+            DualModeTextView(
+                markdown: markdown,
+                editMode: mode,
+                globalPairing: pairing,
+                blockOverride: nil,
+                effectiveDirection: .leftToRight,
+                tint: .none,
+                isDarkMode: false,
+                numeralKind: .latin,
+                searchQuery: searchQuery,
+                isBlockFocused: false,
+                isOverflowing: false,
+                availableWidth: 280,
+                onFocusAcquired: {},
+                onMarkdownChanged: { _ in },
+                onToggleChecklistLine: { _ in }
+            )
+        }
+
+        func findMountedTextView(in view: NSView) -> DualModeNSTextView? {
+            if let textView = view as? DualModeNSTextView {
+                return textView
+            }
+            for subview in view.subviews {
+                if let found = findMountedTextView(in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        func highlightedSubstrings(in textView: DualModeNSTextView) throws -> [String] {
+            let storage = try XCTUnwrap(textView.textStorage)
+            let nsString = storage.string as NSString
+            var matches: [String] = []
+            storage.enumerateAttribute(
+                .kenarSearchMatch,
+                in: NSRange(location: 0, length: storage.length),
+                options: []
+            ) { value, range, _ in
+                if (value as? Bool) == true {
+                    XCTAssertNotNil(
+                        storage.attribute(.backgroundColor, at: range.location, effectiveRange: nil),
+                        "Search match range \(range) must carry a visible background highlight color"
+                    )
+                    matches.append(nsString.substring(with: range))
+                }
+            }
+            return matches
+        }
+
+        for mode in [BlockEditMode.rendered, BlockEditMode.markdownFormat] {
+            let hostingView = NSHostingView(rootView: makeEditor(mode: mode, searchQuery: ""))
+            hostingView.frame = NSRect(x: 0, y: 0, width: 280, height: 200)
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 280, height: 200),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.contentView = hostingView
+            hostingView.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+            let mountedTextView = try XCTUnwrap(
+                findMountedTextView(in: hostingView),
+                "Expected mounted DualModeNSTextView in \(mode) mode"
+            )
+            XCTAssertTrue(
+                try highlightedSubstrings(in: mountedTextView).isEmpty,
+                "Initial empty search query must not highlight any text in \(mode) mode"
+            )
+
+            // Typing a search query updates the already-mounted editor live without remounting.
+            hostingView.rootView = makeEditor(mode: mode, searchQuery: "alpha")
+            hostingView.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+            XCTAssertTrue(
+                findMountedTextView(in: hostingView) === mountedTextView,
+                "Updating searchQuery must reuse the already-mounted DualModeNSTextView in \(mode) mode"
+            )
+            XCTAssertEqual(
+                try highlightedSubstrings(in: mountedTextView),
+                ["Alpha", "alpha", "ALPHA"],
+                "Typing 'alpha' must highlight all 3 case-insensitive matches on the mounted editor in \(mode) mode"
+            )
+
+            // Changing the search query replaces the previous highlights live.
+            hostingView.rootView = makeEditor(mode: mode, searchQuery: "checklist")
+            hostingView.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+            XCTAssertTrue(
+                findMountedTextView(in: hostingView) === mountedTextView,
+                "Changing searchQuery must keep the same mounted DualModeNSTextView in \(mode) mode"
+            )
+            XCTAssertEqual(
+                try highlightedSubstrings(in: mountedTextView),
+                ["checklist"],
+                "Updating query to 'checklist' must replace previous highlights on the mounted editor in \(mode) mode"
+            )
+
+            // Clearing the search query removes all match highlights live.
+            hostingView.rootView = makeEditor(mode: mode, searchQuery: "")
+            hostingView.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+            XCTAssertTrue(
+                findMountedTextView(in: hostingView) === mountedTextView,
+                "Clearing searchQuery must keep the same mounted DualModeNSTextView in \(mode) mode"
+            )
+            XCTAssertTrue(
+                try highlightedSubstrings(in: mountedTextView).isEmpty,
+                "Clearing searchQuery must remove all search match highlights in \(mode) mode"
             )
         }
     }
