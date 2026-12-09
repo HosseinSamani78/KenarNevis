@@ -887,4 +887,137 @@ final class EdgeSidebarShellTests: XCTestCase {
         )
         XCTAssertFalse(controller.panel.canBecomeKey, "File-drag reveal must not steal focus")
     }
+
+    func testLaunchKeepsEdgeSidebarHiddenWithOpenBarAndMenuBarReadyUntilUserTrigger() throws {
+        let (root, isolatedStore) = try makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let coordinator = AppCoordinator(storeFactory: { isolatedStore })
+        defer {
+            coordinator.panelController?.hideSidebar(reduceMotionOverride: true)
+            coordinator.applicationWillTerminate(
+                Notification(name: NSApplication.willTerminateNotification)
+            )
+        }
+
+        coordinator.applicationDidFinishLaunching(
+            Notification(name: NSApplication.didFinishLaunchingNotification)
+        )
+
+        let store = try XCTUnwrap(coordinator.store, "Launch must initialize WorkspaceStore")
+        let controller = try XCTUnwrap(
+            coordinator.panelController,
+            "Launch must initialize EdgePanelController"
+        )
+
+        func resetSidebar(before nextTrigger: String) {
+            controller.hideSidebar(reduceMotionOverride: true)
+            XCTAssertFalse(
+                store.isSidebarVisible,
+                "Sidebar must hide before testing \(nextTrigger)"
+            )
+        }
+
+        XCTAssertFalse(
+            store.isSidebarVisible,
+            "Launching KenarNevis must keep EdgeSidebar hidden per Spec §7"
+        )
+        XCTAssertFalse(
+            controller.panel.isVisible,
+            "EdgeSidebar NSPanel must remain ordered out on launch until triggered"
+        )
+        XCTAssertTrue(
+            controller.isOpenBarVisible,
+            "OpenBar must be initialized and visible along the active screen edge on launch"
+        )
+        let statusItem = try XCTUnwrap(
+            coordinator.statusItem,
+            "Menu bar status item must be initialized on launch"
+        )
+        let statusButton = try XCTUnwrap(
+            statusItem.button,
+            "Menu bar status item button must be ready on launch"
+        )
+        XCTAssertEqual(
+            coordinator.hotkeyRegistrar.registeredSpec,
+            "opt+cmd+n",
+            "Global shortcut ⌥⌘N must be registered on launch"
+        )
+
+        // 1. Menu bar toggle reveals EdgeSidebar.
+        statusButton.performClick(nil)
+        XCTAssertTrue(
+            store.isSidebarVisible,
+            "Clicking the menu bar item after launch must reveal EdgeSidebar"
+        )
+        XCTAssertTrue(
+            controller.panel.isVisible,
+            "EdgeSidebar panel must become visible when revealed via menu bar item"
+        )
+        resetSidebar(before: "OpenBar click trigger")
+
+        // 2. OpenBar click reveals EdgeSidebar through the live OpenBar view's press action.
+        let openBarView = try XCTUnwrap(
+            NSApplication.shared.windows
+                .filter { $0.isVisible && $0.frame.contains(controller.openBarCapsuleFrame) }
+                .compactMap(\.contentView)
+                .last(where: { $0.accessibilityLabel() == controller.openBarAccessibilityLabel }),
+            "Visible OpenBar interaction view must be mounted at openBarCapsuleFrame on launch"
+        )
+        XCTAssertTrue(
+            openBarView.accessibilityPerformPress(),
+            "Pressing the live OpenBar view must handle the click action"
+        )
+        XCTAssertTrue(
+            store.isSidebarVisible,
+            "Clicking OpenBar after launch must reveal EdgeSidebar"
+        )
+        resetSidebar(before: "global hotkey trigger")
+
+        // 3. Global hotkey ⌥⌘N reveals EdgeSidebar.
+        coordinator.hotkeyRegistrar.triggerRegisteredHotkey()
+        XCTAssertTrue(
+            store.isSidebarVisible,
+            "Triggering the registered ⌥⌘N global hotkey after launch must reveal EdgeSidebar"
+        )
+        resetSidebar(before: "edge-hover trigger")
+
+        // 4. Screen-edge hover (>= 300ms) reveals EdgeSidebar.
+        let screenFrame = NSRect(x: 0, y: 0, width: 1512, height: 982)
+        let rightEdgePoint = NSPoint(x: 1511, y: 500)
+        _ = controller.handlePointerActivity(
+            mouseLocation: rightEdgePoint,
+            screenFrame: screenFrame,
+            isFileDragActive: false,
+            now: 100.0,
+            reduceMotionOverride: true
+        )
+        let hoverResult = controller.handlePointerActivity(
+            mouseLocation: rightEdgePoint,
+            screenFrame: screenFrame,
+            isFileDragActive: false,
+            now: 100.35,
+            reduceMotionOverride: true
+        )
+        XCTAssertEqual(hoverResult, .reveal, "Edge hover dwell >= 300ms must trigger reveal")
+        XCTAssertTrue(
+            store.isSidebarVisible,
+            "Edge hover after launch must reveal EdgeSidebar"
+        )
+        resetSidebar(before: "file-drag trigger")
+
+        // 5. Dragging a file to the screen edge reveals EdgeSidebar.
+        let dragResult = controller.handlePointerActivity(
+            mouseLocation: NSPoint(x: 1502, y: 500),
+            screenFrame: screenFrame,
+            isFileDragActive: true,
+            now: 110.0,
+            reduceMotionOverride: true
+        )
+        XCTAssertEqual(dragResult, .reveal, "Dragging a file toward the anchor edge must trigger reveal")
+        XCTAssertTrue(
+            store.isSidebarVisible,
+            "File drag toward screen edge after launch must reveal EdgeSidebar"
+        )
+    }
 }

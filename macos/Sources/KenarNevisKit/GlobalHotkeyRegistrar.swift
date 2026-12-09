@@ -23,12 +23,12 @@ public final class GlobalHotkeyRegistrar {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
     private var onTrigger: (() -> Void)?
+    internal private(set) var registeredSpec: String?
 
     public init() {}
 
     public func register(spec: String, onTrigger: @escaping () -> Void) {
         unregister()
-        self.onTrigger = onTrigger
 
         let parsed = Self.parse(spec: spec)
         var eventType = EventTypeSpec(
@@ -56,7 +56,7 @@ public final class GlobalHotkeyRegistrar {
         guard status == noErr else { return }
 
         let hotKeyID = EventHotKeyID(signature: OSType(0x4B4E_4E56), id: 1) // 'KNNV'
-        RegisterEventHotKey(
+        let registerStatus = RegisterEventHotKey(
             parsed.keyCode,
             parsed.carbonModifiers,
             hotKeyID,
@@ -64,6 +64,13 @@ public final class GlobalHotkeyRegistrar {
             0,
             &hotKeyRef
         )
+        guard registerStatus == noErr else {
+            unregister()
+            return
+        }
+
+        self.onTrigger = onTrigger
+        self.registeredSpec = spec
     }
 
     public func unregister() {
@@ -75,6 +82,12 @@ public final class GlobalHotkeyRegistrar {
             RemoveEventHandler(eventHandlerRef)
             self.eventHandlerRef = nil
         }
+        self.onTrigger = nil
+        self.registeredSpec = nil
+    }
+
+    internal func triggerRegisteredHotkey() {
+        onTrigger?()
     }
 
     public static func parse(spec: String) -> ParsedShortcut {

@@ -8,20 +8,27 @@ import KenarNevisCoreBindings
 public final class AppCoordinator: NSObject, NSApplicationDelegate {
     public private(set) var store: WorkspaceStore!
     public private(set) var panelController: EdgePanelController!
-    private let hotkeyRegistrar = GlobalHotkeyRegistrar()
-    private var statusItem: NSStatusItem?
+    internal let hotkeyRegistrar = GlobalHotkeyRegistrar()
+    internal private(set) var statusItem: NSStatusItem?
+    private let storeFactory: () throws -> WorkspaceStore
 
-    public override init() {
+    public convenience override init() {
+        self.init(storeFactory: { try WorkspaceStore() })
+    }
+
+    internal init(storeFactory: @escaping () throws -> WorkspaceStore) {
+        self.storeFactory = storeFactory
         super.init()
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
         Self.installStandardResponderMenus()
         FontCascadeManager.shared.registerBundledFonts()
 
         do {
-            let ws = try WorkspaceStore()
+            let ws = try storeFactory()
             self.store = ws
             let controller = EdgePanelController(store: ws) {
                 EdgeSidebarRootView(store: ws)
@@ -37,9 +44,7 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
 
             setupStatusItem()
             registerHotkey(spec: ws.snapshot.settings.globalHotkey)
-
-            // Open the EdgeSidebar on launch so first-run experience is immediate.
-            controller.showSidebar()
+            // Keep EdgeSidebar hidden on launch per Spec §7; reveal only via documented show triggers.
         } catch {
             let alert = NSAlert()
             alert.messageText = "KenarNevis Failed to Open Vault"
@@ -51,6 +56,10 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         hotkeyRegistrar.unregister()
+        if let statusItem {
+            NSStatusBar.system.removeStatusItem(statusItem)
+            self.statusItem = nil
+        }
     }
 
     private func registerHotkey(spec: String) {
