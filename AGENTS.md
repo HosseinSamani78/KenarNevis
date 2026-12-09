@@ -14,7 +14,7 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at repo root. See `docs/agents/domai
 
 ### Coding standards
 
-Judgement calls (ADR-0002 authoritative Rust core via UniFFI, domain vocabulary, Rust/Swift assertion quality, Vault path confinement): see `CODING_STANDARDS.md`. Mechanical `GLOSSARY.md` `_Avoid_` enforcement runs via `node scripts/check-glossary.mjs`.
+During code review, load `CODING_STANDARDS.md` for architectural and stylistic judgement calls (ADR-0002 state ownership, domain vocabulary, assertion quality, Vault path confinement). Run `node scripts/check-glossary.mjs` for mechanical `GLOSSARY.md` `_Avoid_` vocabulary checks.
 
 ### Testing
 
@@ -26,4 +26,8 @@ Rust-to-Swift UniFFI types and methods live in `crates/kenarnevis-core/src/bridg
 
 ### Codebase graph
 
-At session start, check `index_status` for codebase-memory-mcp. If it reports `watch: false` (e.g. `not_session_project`), run `index_repository` on the repo root before you trust graph results. Otherwise the graph can be days old.
+At session start, check `index_status` for codebase-memory-mcp. When `watch: false` (e.g. `not_session_project`), compare `indexed_at` (or generation/commit) against the latest commit or working-tree changes, and run `index_repository` on the repo root only when the index is stale.
+
+### Parallel sessions
+
+When running concurrent sessions on this repo, work inside an isolated `git worktree` checkout so each session owns its own working tree and SwiftPM build directory.
