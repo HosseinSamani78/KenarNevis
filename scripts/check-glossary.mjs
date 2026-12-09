@@ -1,6 +1,7 @@
 /**
  * Mechanical check for GLOSSARY.md `_Avoid_` terminology violations across
- * Rust (`crates/kenarnevis-core`) and Swift (`macos`) source and test files.
+ * Rust (`crates/kenarnevis-core`), Swift (`macos`) source/test files, and
+ * Rust package manifests (`Cargo.toml`).
  */
 
 import fs from 'node:fs';
@@ -163,10 +164,21 @@ export function checkSourceContent(content, filePath, rules) {
   return violations;
 }
 
+function isCargoManifest(normalized) {
+  if (normalized === 'Cargo.toml') return true;
+  if (!normalized.startsWith('crates/') || path.posix.basename(normalized) !== 'Cargo.toml') {
+    return false;
+  }
+  return !normalized.split('/').includes('target');
+}
+
 function isCheckableSourceFile(relPath) {
   const normalized = relPath.split(path.sep).join('/');
   if (EXCLUDED_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
     return false;
+  }
+  if (isCargoManifest(normalized)) {
+    return true;
   }
   const inRoot = SOURCE_ROOTS.some((root) => normalized.startsWith(`${root}/`));
   if (!inRoot) return false;
@@ -180,17 +192,20 @@ export function collectSourceFiles(repoRoot, explicitPaths = []) {
       .filter((rel) => isCheckableSourceFile(rel) && fs.existsSync(path.join(repoRoot, rel)));
   }
 
-  const collected = [];
-  function walk(absDir) {
+  const collected = new Set();
+  function walk(absDir, { skipTarget = false, matcher = isCheckableSourceFile } = {}) {
     if (!fs.existsSync(absDir)) return;
     for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && skipTarget && entry.name === 'target') {
+        continue;
+      }
       const absPath = path.join(absDir, entry.name);
       if (entry.isDirectory()) {
-        walk(absPath);
+        walk(absPath, { skipTarget, matcher });
       } else {
         const rel = path.relative(repoRoot, absPath).split(path.sep).join('/');
-        if (isCheckableSourceFile(rel)) {
-          collected.push(rel);
+        if (matcher(rel)) {
+          collected.add(rel);
         }
       }
     }
@@ -199,7 +214,13 @@ export function collectSourceFiles(repoRoot, explicitPaths = []) {
   for (const root of SOURCE_ROOTS) {
     walk(path.join(repoRoot, root));
   }
-  return collected.sort();
+
+  if (fs.existsSync(path.join(repoRoot, 'Cargo.toml'))) {
+    collected.add('Cargo.toml');
+  }
+  walk(path.join(repoRoot, 'crates'), { skipTarget: true, matcher: isCargoManifest });
+
+  return [...collected].sort();
 }
 
 function main() {
