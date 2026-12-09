@@ -9,10 +9,14 @@ import KenarNevisCoreBindings
 @MainActor
 public final class EdgeSidebarPanel: NSPanel {
     public var isTextInputFocusAllowed: Bool = false
+    public var isKeyboardNavigationFocusAllowed: Bool = false
     public var onResignKey: (() -> Void)?
     public var onRelinquishKeyRequested: (() -> Void)?
+    public var onExitTextInputToNavigation: (() -> Void)?
 
-    public override var canBecomeKey: Bool { isTextInputFocusAllowed }
+    public override var canBecomeKey: Bool {
+        isTextInputFocusAllowed || isKeyboardNavigationFocusAllowed
+    }
     public override var canBecomeMain: Bool { false }
 
     public override func sendEvent(_ event: NSEvent) {
@@ -20,6 +24,17 @@ public final class EdgeSidebarPanel: NSPanel {
             let hitView = contentView?.hitTest(event.locationInWindow)
             if Self.viewRequiresTextInputKeyWindow(hitView) {
                 isTextInputFocusAllowed = true
+                isKeyboardNavigationFocusAllowed = true
+            } else if hitView != nil {
+                if let onExitTextInputToNavigation {
+                    onExitTextInputToNavigation()
+                } else {
+                    isTextInputFocusAllowed = false
+                    isKeyboardNavigationFocusAllowed = true
+                    if !isKeyWindow {
+                        makeKey()
+                    }
+                }
             } else if isKeyWindow {
                 onRelinquishKeyRequested?()
             }
@@ -30,6 +45,7 @@ public final class EdgeSidebarPanel: NSPanel {
     public override func resignKey() {
         super.resignKey()
         isTextInputFocusAllowed = false
+        isKeyboardNavigationFocusAllowed = false
         onResignKey?()
     }
 
@@ -65,6 +81,7 @@ public final class EdgePanelController: NSObject {
     private var globalKeyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var hideGeneration: UInt64 = 0
+    private var isPreservingNavigationFocus: Bool = false
 
     private var activeResizeStartWidth: CGFloat?
     private var activeResizeScreen: NSScreen?
@@ -177,10 +194,15 @@ public final class EdgePanelController: NSObject {
         self.sidebarPanel.onRelinquishKeyRequested = { [weak self] in
             self?.endTextInputFocus()
         }
+        self.sidebarPanel.onExitTextInputToNavigation = { [weak self] in
+            self?.exitTextInputToNavigationFocus()
+        }
         self.store.onTextInputFocusChanged = { [weak self] isActive in
             guard let self else { return }
             if isActive {
                 self.beginTextInputFocus()
+            } else if self.isPreservingNavigationFocus {
+                self.exitTextInputToNavigationFocus()
             } else {
                 self.endTextInputFocus()
             }
@@ -213,15 +235,41 @@ public final class EdgePanelController: NSObject {
         }
     }
 
-    public func beginTextInputFocus() {
-        sidebarPanel.isTextInputFocusAllowed = true
-        if panel.isVisible && !panel.isKeyWindow {
+    private func applyKeyEligibility(textInputAllowed: Bool, navigationAllowed: Bool) {
+        sidebarPanel.isTextInputFocusAllowed = textInputAllowed
+        sidebarPanel.isKeyboardNavigationFocusAllowed = navigationAllowed
+        if (textInputAllowed || navigationAllowed) && panel.isVisible && !panel.isKeyWindow {
             panel.makeKey()
         }
     }
 
+    private func preservingNavigationFocus(_ body: () -> Void) {
+        let previous = isPreservingNavigationFocus
+        isPreservingNavigationFocus = true
+        defer { isPreservingNavigationFocus = previous }
+        body()
+        exitTextInputToNavigationFocus()
+    }
+
+    public func beginTextInputFocus() {
+        applyKeyEligibility(textInputAllowed: true, navigationAllowed: true)
+    }
+
+    public func beginKeyboardNavigationFocus() {
+        applyKeyEligibility(textInputAllowed: false, navigationAllowed: true)
+    }
+
+    public func exitTextInputToNavigationFocus() {
+        if panel.firstResponder != nil {
+            panel.makeFirstResponder(nil)
+        }
+        store.handleTextInputFocusEnded()
+        applyKeyEligibility(textInputAllowed: false, navigationAllowed: true)
+    }
+
     public func endTextInputFocus() {
         sidebarPanel.isTextInputFocusAllowed = false
+        sidebarPanel.isKeyboardNavigationFocusAllowed = false
         if panel.firstResponder != nil {
             panel.makeFirstResponder(nil)
         }
@@ -749,6 +797,7 @@ public final class EdgePanelController: NSObject {
     }
 
     public enum KeyCode {
+        public static let leftBracket: UInt16 = 33
         public static let returnKey: UInt16 = 36
         public static let deleteKey: UInt16 = 51
         public static let escapeKey: UInt16 = 53
@@ -757,15 +806,46 @@ public final class EdgePanelController: NSObject {
         public static let upArrow: UInt16 = 126
     }
 
+    /// Returns `true` only while a text input (`DualModeNSTextView`, search field,
+    /// folder rename field, or popover text field) is actively editing text—never
+    /// merely because `EdgeSidebarPanel` is the key window.
+    public var isEditingTextInput: Bool {
+        if store.isTextInputActive || store.editingFolderId != nil {
+            return true
+        }
+        if Self.responderIsActiveTextInput(panel.firstResponder) {
+            return true
+        }
+        if let keyWindow = NSApp?.keyWindow,
+           keyWindow !== panel,
+           Self.responderIsActiveTextInput(keyWindow.firstResponder)
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func responderIsActiveTextInput(_ responder: NSResponder?) -> Bool {
+        guard let responder else { return false }
+        if responder is NSText {
+            return true
+        }
+        if let view = responder as? NSView {
+            return EdgeSidebarPanel.viewRequiresTextInputKeyWindow(view)
+        }
+        return false
+    }
+
     @discardableResult
     public func handleKeyDown(
         keyCode: UInt16,
         charactersIgnoringModifiers: String?,
         modifiers: NSEvent.ModifierFlags
     ) -> Bool {
-        let isEditingText = store.isTextInputActive || panel.isKeyWindow
+        let relevantModifiers = modifiers.intersection([.command, .option, .control, .shift])
+        let isEditingText = isEditingTextInput
 
-        if modifiers == .command {
+        if relevantModifiers == .command {
             if keyCode == KeyCode.deleteKey {
                 guard !isEditingText else { return false }
                 if store.isOnFolderList {
@@ -794,7 +874,7 @@ public final class EdgePanelController: NSObject {
                     return true
                 }
             case "z":
-                if !store.isTextInputActive && store.canUndo {
+                if !isEditingText && store.canUndo {
                     store.undoLastWorkspaceAction()
                     return true
                 }
@@ -802,8 +882,7 @@ public final class EdgePanelController: NSObject {
                 store.presentSearch()
                 return true
             case "[":
-                if !store.isOnFolderList {
-                    store.navigateBackToFolderList()
+                if navigateBackOrHideSidebar() {
                     return true
                 }
             case ",":
@@ -814,7 +893,7 @@ public final class EdgePanelController: NSObject {
             }
         }
 
-        if modifiers == [.option, .command],
+        if relevantModifiers == [.option, .command],
            !store.isOnFolderList,
            !isEditingText
         {
@@ -830,10 +909,10 @@ public final class EdgePanelController: NSObject {
             }
         }
 
-        if modifiers == [.command, .shift],
+        if relevantModifiers == [.command, .shift],
            charactersIgnoringModifiers?.lowercased() == "m",
            !store.isOnFolderList,
-           !store.isTextInputActive
+           !isEditingText
         {
             if let targetId = store.focusedBlockId ?? store.snapshot.blocks.first?.id {
                 store.movePopoverBlockId = targetId
@@ -841,7 +920,7 @@ public final class EdgePanelController: NSObject {
             }
         }
 
-        if modifiers.isEmpty && !isEditingText {
+        if relevantModifiers.isEmpty && !isEditingText {
             if store.isOnFolderList && store.editingFolderId == nil {
                 switch keyCode {
                 case KeyCode.upArrow:
@@ -883,8 +962,9 @@ public final class EdgePanelController: NSObject {
                 return true
             }
             if store.editingFolderId != nil {
-                store.cancelFolderRename()
-                endTextInputFocus()
+                preservingNavigationFocus {
+                    store.cancelFolderRename()
+                }
                 return true
             }
             if store.pendingDeleteFolderId != nil {
@@ -896,23 +976,32 @@ public final class EdgePanelController: NSObject {
                 return true
             }
             if store.isSearchVisible {
-                store.dismissSearch()
-                endTextInputFocus()
+                preservingNavigationFocus {
+                    store.dismissSearch()
+                }
                 return true
             }
-            if store.isTextInputActive || panel.isKeyWindow {
-                store.setTextInputFocus(false)
-                endTextInputFocus()
+            if isEditingText {
+                exitTextInputToNavigationFocus()
                 return true
             }
-            if !store.isOnFolderList {
+            if navigateBackOrHideSidebar() {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func navigateBackOrHideSidebar() -> Bool {
+        if !store.isOnFolderList {
+            preservingNavigationFocus {
                 store.navigateBackToFolderList()
-                return true
             }
-            if !store.snapshot.settings.keepSidebarOpen {
-                hideSidebar()
-                return true
-            }
+            return true
+        }
+        if !store.snapshot.settings.keepSidebarOpen {
+            hideSidebar()
+            return true
         }
         return false
     }
