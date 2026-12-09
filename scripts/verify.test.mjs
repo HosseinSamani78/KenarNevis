@@ -7,7 +7,9 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 const VERIFY_SCRIPT = path.join(SCRIPT_DIR, 'verify.sh');
+const CI_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'test.yml');
 
 function writeFileWithMtime(filePath, content, mtimeSeconds) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -245,6 +247,63 @@ describe('scripts/verify.sh', () => {
       ]);
     } finally {
       fixture.cleanup();
+    }
+  });
+
+  it('passes all scripts/*.test.mjs files to node --test before running glossary and Rust checks', () => {
+    const fixture = createFixtureRepo();
+    try {
+      writeFileWithMtime(path.join(fixture.repoDir, 'scripts/test-swift.test.mjs'), '// stub\n', 1_700_000_000);
+      writeFileWithMtime(path.join(fixture.repoDir, 'scripts/verify.test.mjs'), '// stub\n', 1_700_000_000);
+
+      const res = runVerify(fixture);
+      assert.equal(res.status, 0, `verify.sh should pass; stderr: ${res.stderr}`);
+      assert.equal(
+        res.commands[0],
+        'node --test scripts/check-glossary.test.mjs scripts/test-swift.test.mjs scripts/verify.test.mjs',
+        'verify.sh must execute every scripts/*.test.mjs file',
+      );
+    } finally {
+      fixture.cleanup();
+    }
+  });
+});
+
+describe('.github/workflows/test.yml alignment with scripts/verify.sh', () => {
+  it('runs the full repository script unit test suite alongside GLOSSARY.md checks before Rust and Swift build steps', () => {
+    const workflow = fs.readFileSync(CI_WORKFLOW, 'utf8');
+
+    assert.match(
+      workflow,
+      /^\s*node --test scripts\/\*\.test\.mjs$/m,
+      'macOS CI must run all script unit tests via `node --test scripts/*.test.mjs`',
+    );
+    assert.doesNotMatch(
+      workflow,
+      /^\s*node --test scripts\/check-glossary\.test\.mjs$/m,
+      'macOS CI must not restrict script tests to only check-glossary.test.mjs',
+    );
+
+    const orderedChecks = [
+      'node --test scripts/*.test.mjs',
+      'node scripts/check-glossary.mjs',
+      'cargo fmt --all -- --check',
+      'cargo clippy --all-targets -- -D warnings',
+      'cargo test',
+      './scripts/build-core.sh',
+      'swift test --package-path macos',
+      './scripts/build-app.sh',
+    ];
+
+    let previousIndex = -1;
+    for (const command of orderedChecks) {
+      const index = workflow.indexOf(command);
+      assert.notEqual(index, -1, `macOS CI workflow must include \`${command}\``);
+      assert.ok(
+        index > previousIndex,
+        `macOS CI workflow must run \`${command}\` after earlier checks`,
+      );
+      previousIndex = index;
     }
   });
 });

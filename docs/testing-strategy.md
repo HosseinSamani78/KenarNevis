@@ -72,7 +72,7 @@ node scripts/check-glossary.mjs
 ## CI (`.github/workflows/test.yml`)
 
 Runs on `macos-15` on push and pull requests to `main`:
-1. Glossary unit tests & repository scan (`node --test scripts/check-glossary.test.mjs && node scripts/check-glossary.mjs`)
+1. Script unit tests & `GLOSSARY.md` vocabulary scan (`node --test scripts/*.test.mjs && node scripts/check-glossary.mjs`)
 2. Rust formatting, clippy (`-D warnings`), and tests (`cargo fmt --check`, `cargo clippy`, `cargo test`)
 3. Core static library + UniFFI binding generation (`./scripts/build-core.sh`)
 4. Swift package build & native test suite (`swift test --package-path macos`) and `.app` bundle assembly (`./scripts/build-app.sh`)

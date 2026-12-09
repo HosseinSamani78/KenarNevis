@@ -8,7 +8,7 @@ on:
 
 jobs:
   verify-macos:
-    name: Glossary, Rust Core, Swift Tests & App Bundle
+    name: Scripts, Glossary, Rust Core, Swift Tests & App Bundle
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -22,9 +22,9 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
-      - name: Run GLOSSARY.md vocabulary checks
+      - name: Run script unit tests and GLOSSARY.md vocabulary checks
         run: |
-          node --test scripts/check-glossary.test.mjs
+          node --test scripts/*.test.mjs
           node scripts/check-glossary.mjs
 
       - name: Verify Rust formatting, Clippy, and unit/integration tests
