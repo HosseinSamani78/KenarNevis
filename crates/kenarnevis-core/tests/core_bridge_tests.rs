@@ -1383,3 +1383,130 @@ fn test_create_block_at_index_respects_pinned_boundary_and_gap_position() {
         "file dropped at gap index 3 must land at visual index 3"
     );
 }
+
+#[test]
+fn test_block_latin_font_override_persists_across_reload_and_clears() {
+    let dir = tempdir().expect("create temp root");
+    let cfg_path = dir.path().join("cfg").to_string_lossy().into_owned();
+    let vault_path = dir.path().join("vault").to_string_lossy().into_owned();
+
+    let engine = KenarNevisEngine::open(cfg_path.clone(), Some(vault_path.clone()), false)
+        .expect("open vault");
+    let created = engine
+        .create_block(None, "# Bilingual\nسلام Hello".into())
+        .expect("create block");
+    let block_id = created.blocks[0].id.clone();
+
+    let after_latin = engine
+        .set_block_font_override(
+            block_id.clone(),
+            Some(BlockFontOverride {
+                persian_family: None,
+                latin_family: Some("Georgia".into()),
+                font_size: None,
+                writing_direction: None,
+            }),
+        )
+        .expect("set latin font override");
+    let block_override = after_latin.blocks[0]
+        .font_override
+        .as_ref()
+        .expect("latin font override should be present");
+    assert_eq!(
+        block_override.latin_family.as_deref(),
+        Some("Georgia"),
+        "per-note Latin font override must be stored in snapshot"
+    );
+    assert_eq!(
+        block_override.persian_family, None,
+        "setting Latin font override alone must leave Persian family unset"
+    );
+
+    // Reload from disk in a fresh engine instance to verify persistence.
+    drop(engine);
+    let reopened = KenarNevisEngine::open(cfg_path.clone(), Some(vault_path.clone()), false)
+        .expect("reopen vault");
+    let reopened_snap = reopened.snapshot();
+    let persisted = reopened_snap
+        .blocks
+        .iter()
+        .find(|b| b.id == block_id)
+        .expect("persisted block after reload");
+    assert_eq!(
+        persisted
+            .font_override
+            .as_ref()
+            .and_then(|ov| ov.latin_family.as_deref()),
+        Some("Georgia"),
+        "per-note Latin font override must survive engine reload"
+    );
+
+    // Combine with Persian override, then clear only Latin family back to global default.
+    let combined = reopened
+        .set_block_font_override(
+            block_id.clone(),
+            Some(BlockFontOverride {
+                persian_family: Some("Dana".into()),
+                latin_family: Some("Georgia".into()),
+                font_size: None,
+                writing_direction: None,
+            }),
+        )
+        .expect("set combined override");
+    assert_eq!(
+        combined.blocks[0]
+            .font_override
+            .as_ref()
+            .and_then(|ov| ov.persian_family.as_deref()),
+        Some("Dana"),
+        "combined override must preserve Persian family"
+    );
+
+    let cleared_latin = reopened
+        .set_block_font_override(
+            block_id.clone(),
+            Some(BlockFontOverride {
+                persian_family: Some("Dana".into()),
+                latin_family: None,
+                font_size: None,
+                writing_direction: None,
+            }),
+        )
+        .expect("clear latin override while keeping persian");
+    let kept = cleared_latin.blocks[0]
+        .font_override
+        .as_ref()
+        .expect("override should remain while Persian family is set");
+    assert_eq!(
+        kept.latin_family, None,
+        "clearing Latin family must revert it to global default"
+    );
+    assert_eq!(
+        kept.persian_family.as_deref(),
+        Some("Dana"),
+        "clearing Latin family must preserve existing Persian override"
+    );
+
+    // Clearing all fields normalizes the override to None and persists across reload.
+    let cleared_all = reopened
+        .set_block_font_override(block_id.clone(), Some(BlockFontOverride::default()))
+        .expect("clear all font override fields");
+    assert_eq!(
+        cleared_all.blocks[0].font_override, None,
+        "all-empty BlockFontOverride must normalize to None"
+    );
+
+    drop(reopened);
+    let reopened_after_clear =
+        KenarNevisEngine::open(cfg_path, Some(vault_path), false).expect("reopen after clear");
+    let persisted_after_clear = reopened_after_clear
+        .snapshot()
+        .blocks
+        .into_iter()
+        .find(|b| b.id == block_id)
+        .expect("block after clear reload");
+    assert_eq!(
+        persisted_after_clear.font_override, None,
+        "cleared per-note font override must persist as None across reload"
+    );
+}

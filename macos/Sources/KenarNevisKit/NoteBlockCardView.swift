@@ -675,37 +675,94 @@ public struct NoteBlockCardView: View {
     }
 }
 
-private struct BlockTypographyPopoverView: View {
+struct BlockTypographyPopoverView: View {
+    static let globalDefaultTag = ""
+
     @ObservedObject var store: WorkspaceStore
     let block: NoteBlock
 
-    var body: some View {
-        let strings = store.snapshot.strings
-        let families = FontCascadeManager.shared.availableFontFamilies()
-        let currentOverride = block.fontOverride ?? BlockFontOverride(
+    static func globalDefaultOptionLabel(family: String) -> String {
+        "Global (\(family))"
+    }
+
+    private var liveBlock: NoteBlock {
+        store.snapshot.blocks.first(where: { $0.id == block.id }) ?? block
+    }
+
+    private var currentOverride: BlockFontOverride {
+        liveBlock.fontOverride ?? BlockFontOverride(
             persianFamily: nil,
             latinFamily: nil,
             fontSize: nil,
             writingDirection: nil
         )
+    }
+
+    var persianFontSelection: String {
+        currentOverride.persianFamily ?? Self.globalDefaultTag
+    }
+
+    var latinFontSelection: String {
+        currentOverride.latinFamily ?? Self.globalDefaultTag
+    }
+
+    func selectPersianFont(_ tag: String) {
+        updateFontFamily(tag, at: \.persianFamily)
+    }
+
+    func selectLatinFont(_ tag: String) {
+        updateFontFamily(tag, at: \.latinFamily)
+    }
+
+    private func updateFontFamily(
+        _ tag: String,
+        at keyPath: WritableKeyPath<BlockFontOverride, String?>
+    ) {
+        var next = currentOverride
+        next[keyPath: keyPath] = tag == Self.globalDefaultTag ? nil : tag
+        store.setBlockFontOverride(block.id, overrideValue: next)
+    }
+
+    @ViewBuilder
+    private func fontFamilyPicker(
+        label: String,
+        globalFamily: String,
+        families: [String],
+        selection: @escaping () -> String,
+        onSelect: @escaping (String) -> Void
+    ) -> some View {
+        Picker(
+            label,
+            selection: Binding(get: selection, set: onSelect)
+        ) {
+            Text(Self.globalDefaultOptionLabel(family: globalFamily))
+                .tag(Self.globalDefaultTag)
+            ForEach(families, id: \.self) { fam in
+                Text(fam).tag(fam)
+            }
+        }
+    }
+
+    var body: some View {
+        let strings = store.snapshot.strings
+        let families = FontCascadeManager.shared.availableFontFamilies()
 
         VStack(alignment: .leading, spacing: 10) {
-            Picker(
-                strings.settingsPersianFontLabel,
-                selection: Binding(
-                    get: { currentOverride.persianFamily ?? "" },
-                    set: { newVal in
-                        var next = currentOverride
-                        next.persianFamily = newVal.isEmpty ? nil : newVal
-                        store.setBlockFontOverride(block.id, overrideValue: next)
-                    }
-                )
-            ) {
-                Text("Global (\(store.snapshot.settings.fontPairing.persianFamily))").tag("")
-                ForEach(families, id: \.self) { fam in
-                    Text(fam).tag(fam)
-                }
-            }
+            fontFamilyPicker(
+                label: strings.settingsPersianFontLabel,
+                globalFamily: store.snapshot.settings.fontPairing.persianFamily,
+                families: families,
+                selection: { persianFontSelection },
+                onSelect: { selectPersianFont($0) }
+            )
+
+            fontFamilyPicker(
+                label: strings.settingsLatinFontLabel,
+                globalFamily: store.snapshot.settings.fontPairing.latinFamily,
+                families: families,
+                selection: { latinFontSelection },
+                onSelect: { selectLatinFont($0) }
+            )
 
             Picker(
                 strings.settingsDirectionLabel,

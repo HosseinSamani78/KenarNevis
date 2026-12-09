@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import XCTest
 import KenarNevisCoreBindings
 @testable import KenarNevisKit
@@ -263,6 +264,176 @@ final class NoteBlockCardFooterTests: XCTestCase {
             store.snapshot.blocks.map(\.id),
             beforeOrder,
             "⌘Z must restore the previous note order"
+        )
+    }
+
+    private func firstCascadeFamilyName(of font: NSFont) -> String? {
+        let descriptor = CTFontCopyFontDescriptor(font as CTFont)
+        guard let cascadeList = CTFontDescriptorCopyAttribute(
+            descriptor,
+            kCTFontCascadeListAttribute
+        ) as? [CTFontDescriptor],
+            let firstFallback = cascadeList.first
+        else {
+            return nil
+        }
+        return CTFontDescriptorCopyAttribute(firstFallback, kCTFontFamilyNameAttribute) as? String
+    }
+
+    func testBlockTypographyPopoverLatinFontOverridePersistsReloadsAndUpdatesRendering() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kenarnevis-latin-font-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let vaultDir = root.appendingPathComponent("vault", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(
+            configDir: configDir.path,
+            vaultOverride: vaultDir.path,
+            seedIfEmpty: false
+        )
+        store.setInterfaceLocale(.en)
+
+        let folder = try XCTUnwrap(store.snapshot.folders.first)
+        store.openFolder(folder.id)
+        let noteId = try XCTUnwrap(store.createBlock(initialMarkdown: "سلام Hello Latin"))
+        let initialBlock = try XCTUnwrap(store.snapshot.blocks.first(where: { $0.id == noteId }))
+        let globalPairing = store.snapshot.settings.fontPairing
+
+        let initialPopover = BlockTypographyPopoverView(store: store, block: initialBlock)
+        XCTAssertEqual(
+            initialPopover.latinFontSelection,
+            BlockTypographyPopoverView.globalDefaultTag,
+            "Unoverridden note must default Latin font picker selection to global default"
+        )
+        XCTAssertEqual(
+            BlockTypographyPopoverView.globalDefaultOptionLabel(family: globalPairing.latinFamily),
+            "Global (\(globalPairing.latinFamily))",
+            "Global default option label must display the active global Latin font family"
+        )
+
+        // Apply a per-note Latin font override through the popover seam.
+        initialPopover.selectLatinFont("Georgia")
+        let updatedBlock = try XCTUnwrap(store.snapshot.blocks.first(where: { $0.id == noteId }))
+        XCTAssertEqual(
+            updatedBlock.fontOverride?.latinFamily,
+            "Georgia",
+            "Selecting a Latin font in the Aa popover must persist the override on the NoteBlock"
+        )
+        XCTAssertNil(
+            updatedBlock.fontOverride?.persianFamily,
+            "Selecting a Latin font alone must not overwrite the Persian font override"
+        )
+
+        // Verify Latin text rendering immediately reflects the per-note Latin fallback font.
+        let textView = DualModeNSTextView()
+        DualModeMarkdownStyler.applyStyling(
+            to: textView,
+            markdown: updatedBlock.markdown,
+            mode: updatedBlock.editMode,
+            pairing: globalPairing,
+            blockOverride: updatedBlock.fontOverride,
+            effectiveDirection: updatedBlock.effectiveDirection
+        )
+        let storage = try XCTUnwrap(textView.textStorage)
+        let latinRange = (storage.string as NSString).range(of: "Hello")
+        XCTAssertNotEqual(latinRange.location, NSNotFound, "Rendered text must contain Latin sample")
+        let overriddenFont = try XCTUnwrap(
+            storage.attribute(.font, at: latinRange.location, effectiveRange: nil) as? NSFont
+        )
+        XCTAssertEqual(
+            firstCascadeFamilyName(of: overriddenFont),
+            "Georgia",
+            "Rendered Latin text must immediately use the overridden per-note Latin fallback font"
+        )
+
+        // Reload WorkspaceStore from disk to confirm persistence across app restarts.
+        let reloadedStore = try WorkspaceStore(
+            configDir: configDir.path,
+            vaultOverride: vaultDir.path,
+            seedIfEmpty: false
+        )
+        reloadedStore.openFolder(folder.id)
+        let reloadedBlock = try XCTUnwrap(
+            reloadedStore.snapshot.blocks.first(where: { $0.id == noteId })
+        )
+        XCTAssertEqual(
+            reloadedBlock.fontOverride?.latinFamily,
+            "Georgia",
+            "Per-note Latin font override must survive WorkspaceStore reload"
+        )
+
+        // Selecting the global default tag clears the Latin font override and reverts rendering.
+        let reloadedPopover = BlockTypographyPopoverView(store: reloadedStore, block: reloadedBlock)
+        XCTAssertEqual(
+            reloadedPopover.latinFontSelection,
+            "Georgia",
+            "Popover selection must reflect the persisted per-note Latin font override"
+        )
+        reloadedPopover.selectLatinFont(BlockTypographyPopoverView.globalDefaultTag)
+
+        let clearedBlock = try XCTUnwrap(
+            reloadedStore.snapshot.blocks.first(where: { $0.id == noteId })
+        )
+        XCTAssertNil(
+            clearedBlock.fontOverride,
+            "Clearing the only override via Global default must normalize fontOverride to nil"
+        )
+
+        DualModeMarkdownStyler.applyStyling(
+            to: textView,
+            markdown: clearedBlock.markdown,
+            mode: clearedBlock.editMode,
+            pairing: globalPairing,
+            blockOverride: clearedBlock.fontOverride,
+            effectiveDirection: clearedBlock.effectiveDirection
+        )
+        let revertedFont = try XCTUnwrap(
+            storage.attribute(.font, at: latinRange.location, effectiveRange: nil) as? NSFont
+        )
+        XCTAssertEqual(
+            firstCascadeFamilyName(of: revertedFont),
+            globalPairing.latinFamily,
+            "Clearing per-note Latin font override must revert rendering to the global FontPairing Latin family"
+        )
+
+        // Sequential edits on the same open popover instance must not clobber sibling overrides.
+        let openPopover = BlockTypographyPopoverView(store: reloadedStore, block: clearedBlock)
+        openPopover.selectPersianFont("Dana")
+        openPopover.selectLatinFont("Georgia")
+        let combinedBlock = try XCTUnwrap(
+            reloadedStore.snapshot.blocks.first(where: { $0.id == noteId })
+        )
+        XCTAssertEqual(
+            combinedBlock.fontOverride?.persianFamily,
+            "Dana",
+            "Selecting Latin font while popover stays open must preserve Persian font override"
+        )
+        XCTAssertEqual(
+            combinedBlock.fontOverride?.latinFamily,
+            "Georgia",
+            "Selecting Latin font while popover stays open must apply Latin font override"
+        )
+        XCTAssertEqual(
+            openPopover.latinFontSelection,
+            "Georgia",
+            "Open popover must reflect the updated Latin font selection immediately"
+        )
+
+        openPopover.selectLatinFont(BlockTypographyPopoverView.globalDefaultTag)
+        let persianOnlyBlock = try XCTUnwrap(
+            reloadedStore.snapshot.blocks.first(where: { $0.id == noteId })
+        )
+        XCTAssertEqual(
+            persianOnlyBlock.fontOverride?.persianFamily,
+            "Dana",
+            "Clearing Latin font back to Global default must preserve Persian font override"
+        )
+        XCTAssertNil(
+            persianOnlyBlock.fontOverride?.latinFamily,
+            "Clearing Latin font back to Global default must nil out latinFamily"
         )
     }
 }
