@@ -487,8 +487,16 @@ fn test_settings_schema_v2_defaults_per_display_widths_offset_hover_and_v1_migra
 
     let initial = engine.snapshot();
     assert_eq!(
-        initial.settings.schema_version, 2,
-        "fresh settings must use schema version 2"
+        initial.settings.schema_version, 3,
+        "fresh settings must use schema version 3"
+    );
+    assert_eq!(
+        initial.settings.font_pairing.persian_family, "Dastkhat",
+        "fresh settings must default Persian font to Dastkhat"
+    );
+    assert_eq!(
+        initial.settings.font_pairing.latin_family, "Dastkhat",
+        "fresh settings must default Latin font to Dastkhat"
     );
     assert!(
         (initial.settings.sidebar_width - 300.0).abs() < 0.01,
@@ -590,8 +598,8 @@ fn test_settings_schema_v2_defaults_per_display_widths_offset_hover_and_v1_migra
         .expect("reopen vault for v2 settings persistence");
     let persisted = reopened.snapshot().settings;
     assert_eq!(
-        persisted.schema_version, 2,
-        "persisted settings must retain schema version 2"
+        persisted.schema_version, 3,
+        "persisted settings must retain schema version 3"
     );
     assert_eq!(
         persisted.sidebar_widths_by_display.get("display-1"),
@@ -647,7 +655,15 @@ fn test_settings_schema_v2_defaults_per_display_widths_offset_hover_and_v1_migra
         KenarNevisEngine::open(legacy_cfg.to_string_lossy().into_owned(), None, false)
             .expect("open engine with legacy v1 settings.json");
     let migrated = migrated_engine.snapshot().settings;
-    assert_eq!(migrated.schema_version, 2, "v1 settings must migrate to v2");
+    assert_eq!(migrated.schema_version, 3, "v1 settings must migrate to v3");
+    assert_eq!(
+        migrated.font_pairing.persian_family, "Dastkhat",
+        "migrated v1 default Vazirmatn+SF Pro pairing must upgrade to Dastkhat"
+    );
+    assert_eq!(
+        migrated.font_pairing.latin_family, "Dastkhat",
+        "migrated v1 default Vazirmatn+SF Pro pairing must upgrade Latin family to Dastkhat"
+    );
     assert!(
         migrated.edge_hover_reveal,
         "migrated v1 settings must default edge_hover_reveal to true"

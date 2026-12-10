@@ -173,6 +173,7 @@ public final class EdgePanelController: NSObject {
         super.init()
 
         updateInnerEdgeResizeAnchor(for: store.snapshot.settings.edgeSide)
+        syncPanelLayoutDirection(for: store.snapshot.settings.uiLocale)
 
         self.innerEdgeResizeView.onResizeBegan = { [weak self] in
             self?.beginLiveWidthResize()
@@ -452,6 +453,7 @@ public final class EdgePanelController: NSObject {
 
     public func applyUpdatedChromeSettings(_ settings: AppSettings) {
         updateInnerEdgeResizeAnchor(for: settings.edgeSide)
+        syncPanelLayoutDirection(for: settings.uiLocale)
         if store.isSidebarVisible, let screen = resolvedSidebarScreen() {
             activeSidebarScreen = screen
             let width = Self.resolvedSidebarWidth(
@@ -531,6 +533,15 @@ public final class EdgePanelController: NSObject {
         let clamped = Self.clampedSidebarWidth(width, visibleFrame: visibleFrame)
         store.updateSettings { settings in
             settings.sidebarWidthsByDisplay[displayId] = Float(clamped)
+        }
+    }
+
+    private func syncPanelLayoutDirection(for locale: UiLocale) {
+        let direction: NSUserInterfaceLayoutDirection = locale == .fa ? .rightToLeft : .leftToRight
+        guard let root = panel.contentView else { return }
+        root.userInterfaceLayoutDirection = direction
+        for subview in root.subviews {
+            subview.userInterfaceLayoutDirection = direction
         }
     }
 

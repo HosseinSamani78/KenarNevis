@@ -197,12 +197,12 @@ final class FolderListNavigationTests: XCTestCase {
         let (root, store) = try makeIsolatedStore(locale: .fa)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        XCTAssertEqual(KenarChromeMetrics.folderRowHeight, 32)
+        XCTAssertEqual(KenarChromeMetrics.folderRowHeight, 36)
         XCTAssertEqual(KenarChromeMetrics.folderRowCornerRadius, 8)
         XCTAssertEqual(KenarChromeMetrics.bottomToolbarHeight, 44)
-        XCTAssertEqual(KenarChromeMetrics.toolbarButtonDiameter, 30)
+        XCTAssertEqual(KenarChromeMetrics.toolbarButtonDiameter, 32)
         XCTAssertEqual(KenarChromeMetrics.bodyCardCornerRadius, 20)
-        XCTAssertEqual(KenarChromeMetrics.cardGap, 10)
+        XCTAssertEqual(KenarChromeMetrics.cardGap, 8)
         XCTAssertGreaterThanOrEqual(KenarChromeMetrics.toolbarButtonDiameter, 28)
 
         let formattedFa = formatNumerals(text: "12", kind: store.snapshot.settings.numeralKind)

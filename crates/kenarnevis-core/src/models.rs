@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 2;
+pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 3;
 pub const VAULT_LAYOUT_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 300.0;
 pub const MIN_SIDEBAR_WIDTH: f32 = 220.0;
@@ -106,8 +106,8 @@ pub struct FontPairing {
 impl Default for FontPairing {
     fn default() -> Self {
         Self {
-            persian_family: "Vazirmatn".to_string(),
-            latin_family: "SF Pro Text".to_string(),
+            persian_family: "Dastkhat".to_string(),
+            latin_family: "Dastkhat".to_string(),
             font_size: 14.5,
             line_spacing: 5.5,
             writing_direction: WritingDirection::Auto,
@@ -176,6 +176,13 @@ impl AppSettings {
     }
 
     pub fn migrate(&mut self) {
+        if self.schema_version < 3
+            && self.font_pairing.persian_family == "Vazirmatn"
+            && self.font_pairing.latin_family == "SF Pro Text"
+        {
+            self.font_pairing.persian_family = "Dastkhat".to_string();
+            self.font_pairing.latin_family = "Dastkhat".to_string();
+        }
         if self.schema_version < APP_SETTINGS_SCHEMA_VERSION {
             self.schema_version = APP_SETTINGS_SCHEMA_VERSION;
         }
@@ -321,6 +328,13 @@ pub struct LocalizedStrings {
     pub missing_file_label: String,
     pub open_file_label: String,
     pub drop_here_label: String,
+    pub choose_label: String,
+    pub finder_label: String,
+    pub reset_label: String,
+    pub direction_auto_label: String,
+    pub direction_rtl_label: String,
+    pub direction_ltr_label: String,
+    pub global_default_prefix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]

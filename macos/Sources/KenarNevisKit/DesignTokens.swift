@@ -6,18 +6,21 @@ import KenarNevisCoreBindings
 /// Shared layout and hit-target metrics for the floating `EdgeSidebar` chrome (`docs/specs/edge-sidebar-shell.md`).
 public enum KenarChromeMetrics {
     public static let outerInset: CGFloat = 8
-    public static let cardGap: CGFloat = 10
+    public static let cardGap: CGFloat = 8
     public static let headerHeight: CGFloat = 52
     public static let bodyCardCornerRadius: CGFloat = 20
     public static let bodyCardInnerInset: CGFloat = 12
-    public static let folderRowHeight: CGFloat = 32
+    public static let folderRowHeight: CGFloat = 36
     public static let folderRowCornerRadius: CGFloat = 8
     public static let bottomToolbarHeight: CGFloat = 44
     public static let bottomToolbarInset: CGFloat = 8
     public static let noteCardCornerRadius: CGFloat = 16
     public static let headerButtonDiameter: CGFloat = 32
-    public static let toolbarButtonDiameter: CGFloat = 30
+    public static let toolbarButtonDiameter: CGFloat = 32
     public static let minimumHitTarget: CGFloat = 28
+    public static let chromeIconSize: CGFloat = 14
+    public static let rowIconSize: CGFloat = 15
+    public static let rowIconBoxWidth: CGFloat = 20
 
     // OpenBar & EdgeSidebar resize metrics (docs/specs/edge-sidebar-shell.md §2, §3.2, D1, D3, D6)
     public static let openBarCapsuleWidth: CGFloat = 6
@@ -43,14 +46,26 @@ public enum KenarTypographyMetrics {
     public static let paragraphSpacing: CGFloat = 6.0
     public static let settingsHeadingFontSize: CGFloat = 15.0
     public static let settingsBodyFontSize: CGFloat = 13.0
-    public static let settingsCaptionFontSize: CGFloat = 11.5
+    public static let settingsCaptionFontSize: CGFloat = 12.0
 }
 
 /// Content-driven single-column `NoteBlock` card height and square-cap metrics (spec §5.1, D7).
+/// Reserves top padding, content-to-footer breathing room, and the dedicated `32pt` footer band
+/// so text never overlaps footer actions or clips single-line descenders.
 public enum NoteCardLayoutMetrics {
-    public static let minHeight: CGFloat = 44
-    public static let innerPadding: CGFloat = 14
-    public static let bottomFadeHeight: CGFloat = 32
+    public static let horizontalPadding: CGFloat = 16
+    public static let topPadding: CGFloat = 12
+    public static let bottomContentGap: CGFloat = 4
+    public static let innerPadding: CGFloat = horizontalPadding
+    public static let minContentHeight: CGFloat = 28
+    public static let minHeight: CGFloat = topPadding + minContentHeight + bottomContentGap + NoteCardFooterMetrics.footerHeight
+    public static let bottomFadeHeight: CGFloat = 28
+    public static let pinExclusionWidth: CGFloat = 36
+    public static let pinExclusionHeight: CGFloat = 28
+
+    public static var totalVerticalChrome: CGFloat {
+        topPadding + bottomContentGap + NoteCardFooterMetrics.footerHeight
+    }
 
     public struct ResolvedLayout: Equatable, Sendable {
         public let cardHeight: CGFloat
@@ -65,7 +80,7 @@ public enum NoteCardLayoutMetrics {
     public static func resolve(
         intrinsicContentHeight: CGFloat,
         cardWidth: CGFloat,
-        verticalPadding: CGFloat = innerPadding * 2,
+        verticalPadding: CGFloat = totalVerticalChrome,
         minHeight: CGFloat = minHeight
     ) -> ResolvedLayout {
         let safeWidth = max(minHeight, cardWidth)
@@ -76,13 +91,13 @@ public enum NoteCardLayoutMetrics {
     }
 }
 
-/// Metrics and fade calculations for the hover/focus `NoteBlock` Card Footer (spec §5.4, §6.3, §6.4).
+/// Metrics and fade calculations for the dedicated `NoteBlock` Card Footer band (spec §5.4, §6.3, §6.4).
 public enum NoteCardFooterMetrics {
     public static let footerHeight: CGFloat = 32
-    public static let iconGlyphSize: CGFloat = 16
+    public static let iconGlyphSize: CGFloat = 14
     public static let buttonHitTarget: CGFloat = KenarChromeMetrics.minimumHitTarget
     public static let timestampFontSize: CGFloat = 11.5
-    public static let normalRevealDuration: TimeInterval = 0.12
+    public static let normalRevealDuration: TimeInterval = 0.14
 
     public struct FadeStopLocations: Equatable, Sendable {
         public let opaqueEnd: CGFloat
@@ -94,20 +109,16 @@ public enum NoteCardFooterMetrics {
     }
 
     /// Computes normalized gradient stop locations (`0.0...1.0`) for the bottom-edge alpha mask
-    /// on square-capped overflowing cards. Because the text view is inset by `bottomPadding`
-    /// (`innerPadding = 14pt`) while the footer (`32pt`) overlays the outer card bottom, only
-    /// `footerHeight - bottomPadding` (`18pt`) intrudes into the masked text area, positioning
-    /// the alpha fade immediately above the footer's top edge.
+    /// on square-capped overflowing cards. Because the footer occupies its own dedicated strip
+    /// below the text area, the fade always terminates cleanly at the bottom edge of the content area.
     public static func bottomFadeLocations(
         contentHeight: CGFloat,
-        isFooterVisible: Bool,
-        bottomPadding: CGFloat = NoteCardLayoutMetrics.innerPadding
+        isFooterVisible _: Bool,
+        bottomPadding _: CGFloat = NoteCardLayoutMetrics.bottomContentGap
     ) -> FadeStopLocations {
         let safeHeight = max(1.0, contentHeight)
-        let footerOverlap = isFooterVisible ? max(0.0, footerHeight - bottomPadding) : 0.0
-        let footerFraction = min(0.5, footerOverlap / safeHeight)
-        let clearStart = max(0.0, 1.0 - footerFraction)
-        let fadeFraction = min(clearStart, NoteCardLayoutMetrics.bottomFadeHeight / safeHeight)
+        let clearStart: CGFloat = 1.0
+        let fadeFraction = min(0.45, NoteCardLayoutMetrics.bottomFadeHeight / safeHeight)
         let opaqueEnd = max(0.0, clearStart - fadeFraction)
         return FadeStopLocations(opaqueEnd: opaqueEnd, clearStart: clearStart)
     }
@@ -286,7 +297,7 @@ public enum KenarSurfaceStyle {
     }
 }
 
-/// Named 8-variant tint palette for `NoteBlock` cards with light and dark adaptations (spec §5.2, §6.2).
+/// Named 8-variant tint palette for `NoteBlock` cards with warm-paper light and graphite dark adaptations.
 public enum KenarPalette {
     public static let allTints: [(tint: AccentTint, label: String)] = [
         (.none, "None"),
@@ -299,13 +310,40 @@ public enum KenarPalette {
         (.gray, "Gray"),
     ]
 
+    public static func localizedLabel(for tint: AccentTint, locale: UiLocale) -> String {
+        switch locale {
+        case .en:
+            switch tint {
+            case .none: return "None"
+            case .blue: return "Blue"
+            case .pink: return "Pink"
+            case .green: return "Green"
+            case .yellow: return "Yellow"
+            case .purple: return "Purple"
+            case .orange: return "Orange"
+            case .gray: return "Gray"
+            }
+        case .fa:
+            switch tint {
+            case .none: return "بدون رنگ"
+            case .blue: return "آبی"
+            case .pink: return "صورتی"
+            case .green: return "سبز"
+            case .yellow: return "زرد"
+            case .purple: return "بنفش"
+            case .orange: return "نارنجی"
+            case .gray: return "خاکستری"
+            }
+        }
+    }
+
     public static func surfaceTintOpacity(
         for tint: AccentTint,
         isFocused: Bool,
         isDarkMode: Bool
     ) -> Double {
         if tint == .none {
-            return isDarkMode ? (isFocused ? 0.06 : 0.02) : (isFocused ? 0.72 : 0.62)
+            return isDarkMode ? (isFocused ? 0.88 : 0.78) : (isFocused ? 0.94 : 0.86)
         }
         return isDarkMode ? (isFocused ? 0.18 : 0.14) : (isFocused ? 0.16 : 0.12)
     }
@@ -318,7 +356,10 @@ public enum KenarPalette {
         let isDark = colorScheme == .dark
         let opacity = surfaceTintOpacity(for: tint, isFocused: isFocused, isDarkMode: isDark)
         if tint == .none {
-            return (isDark ? Color.primary : Color.white).opacity(opacity)
+            // Warm ivory paper on light mode; quiet graphite step on dark mode.
+            return isDark
+                ? Color(red: 0.118, green: 0.118, blue: 0.126).opacity(opacity)
+                : Color(red: 0.992, green: 0.986, blue: 0.973).opacity(opacity)
         }
         return accentDot(for: tint).opacity(opacity)
     }
@@ -327,41 +368,41 @@ public enum KenarPalette {
         if isDarkMode {
             switch tint {
             case .none:
-                return .labelColor
+                return NSColor(srgbRed: 0.94, green: 0.93, blue: 0.91, alpha: 1.0)
             case .blue:
-                return NSColor(srgbRed: 0.45, green: 0.72, blue: 1.00, alpha: 1.0)
+                return NSColor(srgbRed: 0.52, green: 0.76, blue: 0.98, alpha: 1.0)
             case .pink:
-                return NSColor(srgbRed: 1.00, green: 0.52, blue: 0.68, alpha: 1.0)
+                return NSColor(srgbRed: 0.96, green: 0.56, blue: 0.68, alpha: 1.0)
             case .green:
-                return NSColor(srgbRed: 0.42, green: 0.86, blue: 0.55, alpha: 1.0)
+                return NSColor(srgbRed: 0.48, green: 0.84, blue: 0.58, alpha: 1.0)
             case .yellow:
-                return NSColor(srgbRed: 0.98, green: 0.82, blue: 0.34, alpha: 1.0)
+                return NSColor(srgbRed: 0.95, green: 0.80, blue: 0.38, alpha: 1.0)
             case .purple:
-                return NSColor(srgbRed: 0.78, green: 0.60, blue: 1.00, alpha: 1.0)
+                return NSColor(srgbRed: 0.78, green: 0.64, blue: 0.96, alpha: 1.0)
             case .orange:
-                return NSColor(srgbRed: 1.00, green: 0.68, blue: 0.36, alpha: 1.0)
+                return NSColor(srgbRed: 0.96, green: 0.68, blue: 0.40, alpha: 1.0)
             case .gray:
-                return NSColor(srgbRed: 0.78, green: 0.80, blue: 0.84, alpha: 1.0)
+                return NSColor(srgbRed: 0.78, green: 0.80, blue: 0.83, alpha: 1.0)
             }
         } else {
             switch tint {
             case .none:
-                // Navy title for untinted light-mode cards (spec §5.2).
-                return NSColor(srgbRed: 0.11, green: 0.22, blue: 0.44, alpha: 1.0)
+                // Deep ink navy for untinted light-mode cards.
+                return NSColor(srgbRed: 0.12, green: 0.21, blue: 0.38, alpha: 1.0)
             case .blue:
-                return NSColor(srgbRed: 0.08, green: 0.36, blue: 0.74, alpha: 1.0)
+                return NSColor(srgbRed: 0.10, green: 0.34, blue: 0.66, alpha: 1.0)
             case .pink:
-                return NSColor(srgbRed: 0.76, green: 0.16, blue: 0.38, alpha: 1.0)
+                return NSColor(srgbRed: 0.68, green: 0.18, blue: 0.36, alpha: 1.0)
             case .green:
-                return NSColor(srgbRed: 0.11, green: 0.48, blue: 0.24, alpha: 1.0)
+                return NSColor(srgbRed: 0.13, green: 0.44, blue: 0.24, alpha: 1.0)
             case .yellow:
-                return NSColor(srgbRed: 0.60, green: 0.42, blue: 0.04, alpha: 1.0)
+                return NSColor(srgbRed: 0.54, green: 0.38, blue: 0.06, alpha: 1.0)
             case .purple:
-                return NSColor(srgbRed: 0.44, green: 0.20, blue: 0.68, alpha: 1.0)
+                return NSColor(srgbRed: 0.40, green: 0.22, blue: 0.62, alpha: 1.0)
             case .orange:
-                return NSColor(srgbRed: 0.76, green: 0.34, blue: 0.06, alpha: 1.0)
+                return NSColor(srgbRed: 0.68, green: 0.32, blue: 0.08, alpha: 1.0)
             case .gray:
-                return NSColor(srgbRed: 0.30, green: 0.33, blue: 0.38, alpha: 1.0)
+                return NSColor(srgbRed: 0.28, green: 0.30, blue: 0.34, alpha: 1.0)
             }
         }
     }
@@ -375,30 +416,49 @@ public enum KenarPalette {
         isFocused: Bool,
         increasedContrast: Bool = false
     ) -> Color {
-        if isFocused {
-            return accentDot(for: tint).opacity(increasedContrast ? 0.90 : 0.60)
+        cardStroke(
+            for: tint,
+            isSelected: isFocused,
+            isEditing: isFocused,
+            increasedContrast: increasedContrast
+        )
+    }
+
+    public static func cardStroke(
+        for tint: AccentTint,
+        isSelected: Bool,
+        isEditing: Bool,
+        increasedContrast: Bool = false
+    ) -> Color {
+        if isEditing {
+            let strokeBase = tint == .none ? Color.accentColor : accentDot(for: tint)
+            return strokeBase.opacity(increasedContrast ? 0.85 : 0.55)
+        }
+        if isSelected {
+            let strokeBase = tint == .none ? Color.accentColor : accentDot(for: tint)
+            return strokeBase.opacity(increasedContrast ? 0.70 : 0.36)
         }
         if increasedContrast {
-            return Color.primary.opacity(0.45)
+            return Color.primary.opacity(0.38)
         }
         switch tint {
         case .none:
-            return Color(nsColor: .separatorColor).opacity(0.40)
+            return Color.primary.opacity(0.09)
         default:
-            return accentDot(for: tint).opacity(0.28)
+            return accentDot(for: tint).opacity(0.22)
         }
     }
 
     public static func accentDot(for tint: AccentTint) -> Color {
         switch tint {
         case .none: return Color.secondary
-        case .blue: return Color.blue
-        case .pink: return Color.pink
-        case .green: return Color.green
-        case .yellow: return Color.yellow
-        case .purple: return Color.purple
-        case .orange: return Color.orange
-        case .gray: return Color.gray
+        case .blue: return Color(red: 0.24, green: 0.52, blue: 0.88)
+        case .pink: return Color(red: 0.84, green: 0.34, blue: 0.50)
+        case .green: return Color(red: 0.24, green: 0.64, blue: 0.38)
+        case .yellow: return Color(red: 0.84, green: 0.66, blue: 0.16)
+        case .purple: return Color(red: 0.56, green: 0.38, blue: 0.82)
+        case .orange: return Color(red: 0.86, green: 0.48, blue: 0.18)
+        case .gray: return Color(red: 0.50, green: 0.52, blue: 0.56)
         }
     }
 
@@ -564,13 +624,15 @@ public struct KenarChromeSurfaceModifier<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// Shared content-card surface primitive for `NoteBlock` cards. Never uses Liquid Glass so text
-/// stays legible and glass is never stacked on glass.
+/// Shared content-card surface primitive for `NoteBlock` cards and empty-state cards.
+/// Never uses Liquid Glass so text stays crisp and glass is never stacked on glass.
 public struct KenarContentCardSurfaceModifier: ViewModifier {
     public let cornerRadius: CGFloat
     public let tint: AccentTint
-    public let isFocused: Bool
+    public let isSelected: Bool
+    public let isEditing: Bool
     public let isDropTarget: Bool
+    public let showsShadow: Bool
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -580,12 +642,31 @@ public struct KenarContentCardSurfaceModifier: ViewModifier {
         cornerRadius: CGFloat = KenarChromeMetrics.noteCardCornerRadius,
         tint: AccentTint,
         isFocused: Bool,
-        isDropTarget: Bool
+        isDropTarget: Bool,
+        showsShadow: Bool = true
     ) {
         self.cornerRadius = cornerRadius
         self.tint = tint
-        self.isFocused = isFocused
+        self.isSelected = isFocused
+        self.isEditing = isFocused
         self.isDropTarget = isDropTarget
+        self.showsShadow = showsShadow
+    }
+
+    public init(
+        cornerRadius: CGFloat = KenarChromeMetrics.noteCardCornerRadius,
+        tint: AccentTint,
+        isSelected: Bool,
+        isEditing: Bool,
+        isDropTarget: Bool,
+        showsShadow: Bool = true
+    ) {
+        self.cornerRadius = cornerRadius
+        self.tint = tint
+        self.isSelected = isSelected
+        self.isEditing = isEditing
+        self.isDropTarget = isDropTarget
+        self.showsShadow = showsShadow
     }
 
     public func body(content: Content) -> some View {
@@ -600,11 +681,14 @@ public struct KenarContentCardSurfaceModifier: ViewModifier {
             ? Color.accentColor
             : KenarPalette.cardStroke(
                 for: tint,
-                isFocused: isFocused,
+                isSelected: isSelected,
+                isEditing: isEditing,
                 increasedContrast: increasedContrast
             )
-        let strokeWidth: CGFloat = isDropTarget ? 2 : (increasedContrast ? 1.5 : 0.75)
-        let shadowOpacity = colorScheme == .dark ? 0.18 : resolved.shadowOpacity
+        let strokeWidth: CGFloat = isDropTarget ? 2.0 : (isEditing ? 1.25 : (increasedContrast ? 1.5 : 0.75))
+        let shadowOpacity: Double = showsShadow
+            ? (colorScheme == .dark ? 0.14 : 0.06)
+            : 0.0
 
         content
             .background {
@@ -613,7 +697,7 @@ public struct KenarContentCardSurfaceModifier: ViewModifier {
                     shape.fill(
                         KenarPalette.cardFill(
                             for: tint,
-                            isFocused: isFocused,
+                            isFocused: isEditing || isSelected,
                             colorScheme: colorScheme
                         )
                     )
@@ -625,9 +709,9 @@ public struct KenarContentCardSurfaceModifier: ViewModifier {
             .clipShape(shape)
             .shadow(
                 color: Color(nsColor: .shadowColor).opacity(shadowOpacity),
-                radius: 5,
+                radius: showsShadow ? 6 : 0,
                 x: 0,
-                y: 2
+                y: showsShadow ? 2 : 0
             )
     }
 }
@@ -654,50 +738,52 @@ public struct KenarGlassGroup<Content: View>: View {
     }
 }
 
-private struct CircularGlassButtonSurfaceModifier: ViewModifier {
+/// Tactile circular control surface designed to sit *inside* floating glass chrome cards
+/// (Header Card and Folder List Body Card) without stacking a second `.glassEffect` on top of glass.
+private struct CircularChromeButtonSurfaceModifier: ViewModifier {
     let isActive: Bool
+    let isHovering: Bool
+    let isEnabled: Bool
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(
-                    (isActive ? Glass.regular.tint(.accentColor) : Glass.regular).interactive(),
-                    in: .circle
-                )
-                .contentShape(.circle)
+        let increasedContrast = contrast == .increased
+        let fill: Color = if !isEnabled {
+            Color.primary.opacity(0.03)
+        } else if isActive {
+            Color.accentColor.opacity(isHovering ? 0.24 : 0.18)
+        } else if reduceTransparency {
+            Color(nsColor: .controlBackgroundColor).opacity(isHovering ? 1.0 : 0.88)
+        } else if isHovering {
+            Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.11)
         } else {
-            let resolved = KenarSurfaceStyle.resolveFallback(
-                role: .chromeButton,
-                reduceTransparency: reduceTransparency,
-                increasedContrast: contrast == .increased
-            )
-            content
-                .background {
-                    ZStack {
-                        SemanticBackingFill(shape: Circle(), backing: resolved.backing)
-                        if isActive {
-                            Circle().fill(Color.accentColor.opacity(0.16))
-                        }
-                    }
-                }
-                .overlay {
-                    Circle().strokeBorder(
-                        isActive
-                            ? Color.accentColor.opacity(0.55)
-                            : KenarSurfaceStyle.borderColor(for: resolved),
-                        lineWidth: resolved.borderLineWidth
-                    )
-                }
-                .contentShape(.circle)
+            Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055)
         }
+
+        let border: Color = if !isEnabled {
+            Color.primary.opacity(increasedContrast ? 0.20 : 0.05)
+        } else if isActive {
+            Color.accentColor.opacity(increasedContrast ? 0.72 : 0.42)
+        } else {
+            Color.primary.opacity(increasedContrast ? 0.40 : (isHovering ? 0.14 : 0.08))
+        }
+
+        content
+            .background {
+                Circle().fill(fill)
+            }
+            .overlay {
+                Circle().strokeBorder(border, lineWidth: increasedContrast ? 1.25 : 0.75)
+            }
+            .contentShape(.circle)
     }
 }
 
-/// Circular glass icon button (`32pt` default, guaranteed `≥28pt` hit target) using Liquid Glass
-/// on macOS 26+ and a semantic Material/opaque fallback on macOS 15–25.
+/// Circular chrome icon button (`32pt` default, guaranteed `≥28pt` hit target) sitting cleanly
+/// inside glass chrome containers without violating Apple's single-glass-layer rule.
 public struct KenarCircularGlassButton: View {
     public let systemImage: String
     public let accessibilityLabel: String
@@ -707,14 +793,16 @@ public struct KenarCircularGlassButton: View {
     public let isActive: Bool
     public let action: () -> Void
 
+    @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         systemImage: String,
         accessibilityLabel: String,
         helpText: String? = nil,
         diameter: CGFloat = KenarChromeMetrics.headerButtonDiameter,
-        symbolSize: CGFloat = 13.5,
+        symbolSize: CGFloat = KenarChromeMetrics.chromeIconSize,
         isActive: Bool = false,
         action: @escaping () -> Void
     ) {
@@ -730,18 +818,282 @@ public struct KenarCircularGlassButton: View {
     public var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: symbolSize, weight: .semibold))
-                .foregroundStyle(isEnabled ? (isActive ? Color.accentColor : Color.primary) : Color.secondary)
+                .font(.system(size: symbolSize, weight: .medium))
+                .foregroundStyle(isEnabled ? (isActive ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary)) : AnyShapeStyle(.secondary))
                 .frame(width: diameter, height: diameter)
-                .modifier(CircularGlassButtonSurfaceModifier(isActive: isActive && isEnabled))
+                .modifier(
+                    CircularChromeButtonSurfaceModifier(
+                        isActive: isActive && isEnabled,
+                        isHovering: isHovering,
+                        isEnabled: isEnabled
+                    )
+                )
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.14)) {
+                isHovering = hovering
+            }
+        }
         .accessibilityLabel(accessibilityLabel)
         .help(helpText)
     }
 }
 
-/// Circular glass menu trigger matching `KenarCircularGlassButton` metrics (`≥28pt` hit target).
+/// Declarative item model for native AppKit `NSMenu` presentation with guaranteed recursive
+/// RTL/LTR `userInterfaceLayoutDirection` across both top-level menus and nested submenus.
+public enum KenarNativeMenuItem {
+    case action(
+        title: String,
+        systemImage: String? = nil,
+        isChecked: Bool = false,
+        isEnabled: Bool = true,
+        isDestructive: Bool = false,
+        handler: () -> Void
+    )
+    case submenu(
+        title: String,
+        systemImage: String? = nil,
+        items: [KenarNativeMenuItem]
+    )
+    case separator
+}
+
+/// Builds an AppKit `NSMenu` from `[KenarNativeMenuItem]` and recursively enforces
+/// `userInterfaceLayoutDirection` on the root menu and every nested submenu.
+@MainActor
+public enum KenarNativeMenuBuilder {
+    private final class ClosureMenuActionTarget: NSObject {
+        let handler: () -> Void
+        init(handler: @escaping () -> Void) {
+            self.handler = handler
+        }
+
+        @objc func invoke(_ sender: Any?) {
+            handler()
+        }
+    }
+
+    private static var associatedTargetKey: UInt8 = 0
+
+    public static func buildMenu(
+        items: [KenarNativeMenuItem],
+        layoutDirection: LayoutDirection
+    ) -> NSMenu {
+        let nsDirection: NSUserInterfaceLayoutDirection =
+            layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.userInterfaceLayoutDirection = nsDirection
+
+        for entry in items {
+            switch entry {
+            case .separator:
+                menu.addItem(.separator())
+
+            case let .action(title, systemImage, isChecked, isEnabled, isDestructive, handler):
+                let target = ClosureMenuActionTarget(handler: handler)
+                let item = NSMenuItem(
+                    title: title,
+                    action: isEnabled ? #selector(ClosureMenuActionTarget.invoke(_:)) : nil,
+                    keyEquivalent: ""
+                )
+                item.target = isEnabled ? target : nil
+                item.isEnabled = isEnabled
+                item.state = isChecked ? .on : .off
+                if let systemImage,
+                   let img = NSImage(systemSymbolName: systemImage, accessibilityDescription: title)
+                {
+                    img.isTemplate = true
+                    item.image = img
+                }
+                if isDestructive {
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .foregroundColor: NSColor.systemRed,
+                    ]
+                    item.attributedTitle = NSAttributedString(string: title, attributes: attrs)
+                }
+                objc_setAssociatedObject(
+                    item,
+                    &associatedTargetKey,
+                    target,
+                    .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+                )
+                menu.addItem(item)
+
+            case let .submenu(title, systemImage, children):
+                let parentItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                if let systemImage,
+                   let img = NSImage(systemSymbolName: systemImage, accessibilityDescription: title)
+                {
+                    img.isTemplate = true
+                    parentItem.image = img
+                }
+                let childMenu = buildMenu(items: children, layoutDirection: layoutDirection)
+                parentItem.submenu = childMenu
+                menu.addItem(parentItem)
+            }
+        }
+        return menu
+    }
+}
+
+/// Captures an underlying `NSView` so native AppKit `NSMenu`s can anchor directly to a SwiftUI button.
+public struct KenarMenuAnchorView: NSViewRepresentable {
+    public let layoutDirection: LayoutDirection
+    public let onResolve: (NSView) -> Void
+
+    public init(layoutDirection: LayoutDirection, onResolve: @escaping (NSView) -> Void) {
+        self.layoutDirection = layoutDirection
+        self.onResolve = onResolve
+    }
+
+    public func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        view.userInterfaceLayoutDirection = layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        DispatchQueue.main.async {
+            onResolve(view)
+        }
+        return view
+    }
+
+    public func updateNSView(_ nsView: NSView, context: Context) {
+        nsView.userInterfaceLayoutDirection = layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        DispatchQueue.main.async {
+            onResolve(nsView)
+        }
+    }
+}
+
+/// Synchronizes AppKit `NSView.userInterfaceLayoutDirection` and nested `NSPopUpButton` menus
+/// inside SwiftUI popovers and windows so macOS dropdowns and submenus match Persian RTL.
+public struct KenarAppKitLayoutDirectionSync: NSViewRepresentable {
+    public let layoutDirection: LayoutDirection
+
+    public init(layoutDirection: LayoutDirection) {
+        self.layoutDirection = layoutDirection
+    }
+
+    public func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        applyDirection(to: view)
+        return view
+    }
+
+    public func updateNSView(_ nsView: NSView, context: Context) {
+        applyDirection(to: nsView)
+    }
+
+    private func applyDirection(to view: NSView) {
+        let nsDirection: NSUserInterfaceLayoutDirection =
+            layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        view.userInterfaceLayoutDirection = nsDirection
+        DispatchQueue.main.async {
+            guard let root = view.window?.contentView ?? view.superview else { return }
+            Self.applyRecursively(nsDirection, to: root)
+        }
+    }
+
+    private static func applyRecursively(
+        _ direction: NSUserInterfaceLayoutDirection,
+        to view: NSView
+    ) {
+        view.userInterfaceLayoutDirection = direction
+        if let popUp = view as? NSPopUpButton, let menu = popUp.menu {
+            applyMenuDirection(direction, to: menu)
+        }
+        for subview in view.subviews {
+            applyRecursively(direction, to: subview)
+        }
+    }
+
+    private static func applyMenuDirection(
+        _ direction: NSUserInterfaceLayoutDirection,
+        to menu: NSMenu
+    ) {
+        menu.userInterfaceLayoutDirection = direction
+        for item in menu.items {
+            if let sub = item.submenu {
+                applyMenuDirection(direction, to: sub)
+            }
+        }
+    }
+}
+
+/// Circular chrome menu button presenting an RTL-aware native `NSMenu` whose submenus mirror properly.
+public struct KenarCircularNativeMenuButton: View {
+    public let systemImage: String
+    public let accessibilityLabel: String
+    public let helpText: String
+    public let diameter: CGFloat
+    public let symbolSize: CGFloat
+    public let layoutDirection: LayoutDirection
+    public let buildItems: () -> [KenarNativeMenuItem]
+
+    @State private var isHovering = false
+    @State private var anchorView: NSView?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(
+        systemImage: String,
+        accessibilityLabel: String,
+        helpText: String? = nil,
+        diameter: CGFloat = KenarChromeMetrics.toolbarButtonDiameter,
+        symbolSize: CGFloat = KenarChromeMetrics.chromeIconSize,
+        layoutDirection: LayoutDirection,
+        buildItems: @escaping () -> [KenarNativeMenuItem]
+    ) {
+        self.systemImage = systemImage
+        self.accessibilityLabel = accessibilityLabel
+        self.helpText = helpText ?? accessibilityLabel
+        self.diameter = max(KenarChromeMetrics.minimumHitTarget, diameter)
+        self.symbolSize = symbolSize
+        self.layoutDirection = layoutDirection
+        self.buildItems = buildItems
+    }
+
+    public var body: some View {
+        Button {
+            guard let anchor = anchorView else { return }
+            let menu = KenarNativeMenuBuilder.buildMenu(
+                items: buildItems(),
+                layoutDirection: layoutDirection
+            )
+            let origin = NSPoint(
+                x: layoutDirection == .rightToLeft ? anchor.bounds.maxX : anchor.bounds.minX,
+                y: anchor.bounds.minY - 4
+            )
+            menu.popUp(positioning: nil, at: origin, in: anchor)
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: symbolSize, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: diameter, height: diameter)
+                .modifier(
+                    CircularChromeButtonSurfaceModifier(
+                        isActive: false,
+                        isHovering: isHovering,
+                        isEnabled: true
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .background(
+            KenarMenuAnchorView(layoutDirection: layoutDirection) { view in
+                anchorView = view
+            }
+        )
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.14)) {
+                isHovering = hovering
+            }
+        }
+        .accessibilityLabel(accessibilityLabel)
+        .help(helpText)
+    }
+}
+
+/// Circular chrome menu trigger matching `KenarCircularGlassButton` metrics (`≥28pt` hit target).
 public struct KenarCircularGlassMenu<MenuContent: View>: View {
     public let systemImage: String
     public let accessibilityLabel: String
@@ -750,12 +1102,15 @@ public struct KenarCircularGlassMenu<MenuContent: View>: View {
     public let symbolSize: CGFloat
     @ViewBuilder private let menuContent: () -> MenuContent
 
+    @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public init(
         systemImage: String,
         accessibilityLabel: String,
         helpText: String? = nil,
         diameter: CGFloat = KenarChromeMetrics.toolbarButtonDiameter,
-        symbolSize: CGFloat = 13,
+        symbolSize: CGFloat = KenarChromeMetrics.chromeIconSize,
         @ViewBuilder content: @escaping () -> MenuContent
     ) {
         self.systemImage = systemImage
@@ -771,16 +1126,59 @@ public struct KenarCircularGlassMenu<MenuContent: View>: View {
             menuContent()
         } label: {
             Image(systemName: systemImage)
-                .font(.system(size: symbolSize, weight: .semibold))
+                .font(.system(size: symbolSize, weight: .medium))
                 .foregroundStyle(Color.primary)
                 .frame(width: diameter, height: diameter)
-                .modifier(CircularGlassButtonSurfaceModifier(isActive: false))
+                .contentShape(.circle)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .frame(width: diameter, height: diameter)
+        .modifier(
+            CircularChromeButtonSurfaceModifier(
+                isActive: false,
+                isHovering: isHovering,
+                isEnabled: true
+            )
+        )
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.14)) {
+                isHovering = hovering
+            }
+        }
         .accessibilityLabel(accessibilityLabel)
         .help(helpText)
+    }
+}
+
+/// Quiet monospaced keyboard shortcut keycap (`⌘N`, `⌘F`) rendered in `Dastkhat Mono`.
+public struct KenarKeycapView: View {
+    public let keys: String
+
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    public init(_ keys: String) {
+        self.keys = keys
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        Text(keys)
+            .font(.kenarMono(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background {
+                shape.fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.06))
+            }
+            .overlay {
+                shape.strokeBorder(
+                    Color.primary.opacity(contrast == .increased ? 0.35 : 0.12),
+                    lineWidth: 0.75
+                )
+            }
+            .environment(\.layoutDirection, .leftToRight)
     }
 }
 
@@ -805,14 +1203,36 @@ public extension View {
         cornerRadius: CGFloat = KenarChromeMetrics.noteCardCornerRadius,
         tint: AccentTint,
         isFocused: Bool,
-        isDropTarget: Bool
+        isDropTarget: Bool,
+        showsShadow: Bool = true
     ) -> some View {
         modifier(
             KenarContentCardSurfaceModifier(
                 cornerRadius: cornerRadius,
                 tint: tint,
                 isFocused: isFocused,
-                isDropTarget: isDropTarget
+                isDropTarget: isDropTarget,
+                showsShadow: showsShadow
+            )
+        )
+    }
+
+    func kenarContentCardSurface(
+        cornerRadius: CGFloat = KenarChromeMetrics.noteCardCornerRadius,
+        tint: AccentTint,
+        isSelected: Bool,
+        isEditing: Bool,
+        isDropTarget: Bool,
+        showsShadow: Bool = true
+    ) -> some View {
+        modifier(
+            KenarContentCardSurfaceModifier(
+                cornerRadius: cornerRadius,
+                tint: tint,
+                isSelected: isSelected,
+                isEditing: isEditing,
+                isDropTarget: isDropTarget,
+                showsShadow: showsShadow
             )
         )
     }

@@ -37,7 +37,7 @@ public struct FolderListBodyCardView: View {
                 emptyState(snapshot: snapshot, strings: strings)
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(spacing: 4) {
                         ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
                             folderRow(
                                 folder: folder,
@@ -48,7 +48,7 @@ public struct FolderListBodyCardView: View {
                         }
                     }
                     .padding(.horizontal, KenarChromeMetrics.bodyCardInnerInset)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -78,19 +78,53 @@ public struct FolderListBodyCardView: View {
 
     @ViewBuilder
     private func emptyState(snapshot: WorkspaceSnapshot, strings: LocalizedStrings) -> some View {
-        let message = snapshot.folders.isEmpty
+        let isNoFolders = snapshot.folders.isEmpty
+        let message = isNoFolders
             ? strings.emptyFoldersTitle
             : strings.emptySearchTitle
-        VStack {
-            Spacer()
+        VStack(alignment: .leading, spacing: 12) {
             Text(message)
-                .font(.system(size: 13.5, weight: .regular))
+                .font(.kenar(size: 13.5, weight: .regular))
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-            Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isNoFolders {
+                Button {
+                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                        _ = store.createFolderInInlineRenameMode()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(strings.newFolderLabel)
+                            .font(.kenar(size: 13.5, weight: .medium))
+                        Spacer(minLength: 8)
+                        KenarKeycapView("⌘N")
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(strings.newFolderLabel)
+            }
+
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, KenarChromeMetrics.bodyCardInnerInset + 4)
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
@@ -120,9 +154,9 @@ public struct FolderListBodyCardView: View {
 
         HStack(spacing: 8) {
             Image(systemName: "folder")
-                .font(.system(size: 15, weight: .regular))
+                .font(.system(size: KenarChromeMetrics.rowIconSize, weight: .regular))
                 .foregroundStyle(Color.accentColor)
-                .frame(width: 18, alignment: .center)
+                .frame(width: KenarChromeMetrics.rowIconBoxWidth, alignment: .center)
                 .accessibilityHidden(true)
 
             if isEditing {
@@ -131,7 +165,7 @@ public struct FolderListBodyCardView: View {
                     text: $store.folderRenameDraft
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: 14, weight: .regular))
+                .font(.kenar(size: 14, weight: .regular))
                 .environment(\.layoutDirection, naturalDirection)
                 .focused($focusedRenameFolderId, equals: folder.id)
                 .onSubmit {
@@ -143,10 +177,10 @@ public struct FolderListBodyCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(folder.name)
-                    .font(.system(size: 14, weight: .regular))
+                    .font(.kenar(size: 14, weight: isSelected ? .medium : .regular))
                     .foregroundStyle(Color.primary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
                     .environment(\.layoutDirection, naturalDirection)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onTapGesture(count: 2) {
@@ -163,13 +197,14 @@ public struct FolderListBodyCardView: View {
 
             if folder.pinned {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(strings.pinLabel)
             }
 
             Text(countText)
-                .font(.system(size: 12, weight: .regular).monospacedDigit())
+                .font(.kenarMono(size: 12, weight: .regular))
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .fixedSize()
         }
@@ -256,73 +291,153 @@ public struct FolderListBodyCardView: View {
         )
 
         HStack(spacing: 8) {
-            KenarGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    KenarCircularGlassButton(
-                        systemImage: "trash",
-                        accessibilityLabel: strings.deleteFolderLabel,
-                        helpText: "\(strings.deleteFolderLabel) (⌘⌫)",
-                        diameter: KenarChromeMetrics.toolbarButtonDiameter,
-                        symbolSize: 13
-                    ) {
-                        if let selectedId = store.selectedFolderId {
-                            store.requestDeleteFolder(selectedId)
-                        }
+            HStack(spacing: 8) {
+                KenarCircularGlassButton(
+                    systemImage: "trash",
+                    accessibilityLabel: strings.deleteFolderLabel,
+                    helpText: "\(strings.deleteFolderLabel) (⌘⌫)",
+                    diameter: KenarChromeMetrics.toolbarButtonDiameter,
+                    symbolSize: KenarChromeMetrics.chromeIconSize
+                ) {
+                    if let selectedId = store.selectedFolderId {
+                        store.requestDeleteFolder(selectedId)
                     }
-                    .disabled(!store.canDeleteSelectedFolder)
-                    .popover(isPresented: isDeleteConfirmPresented, arrowEdge: .bottom) {
-                        deleteFolderConfirmationPopover(strings: strings)
-                    }
+                }
+                .disabled(!store.canDeleteSelectedFolder)
+                .popover(isPresented: isDeleteConfirmPresented, arrowEdge: .bottom) {
+                    deleteFolderConfirmationPopover(strings: strings)
+                }
 
-                    KenarCircularGlassMenu(
-                        systemImage: "ellipsis",
-                        accessibilityLabel: strings.moreActionsLabel,
-                        helpText: strings.moreActionsLabel,
-                        diameter: KenarChromeMetrics.toolbarButtonDiameter,
-                        symbolSize: 13
-                    ) {
-                        folderActionMenuItems(
-                            for: store.selectedFolder,
-                            snapshot: snapshot,
-                            strings: strings
-                        )
-                    }
+                KenarCircularNativeMenuButton(
+                    systemImage: "ellipsis",
+                    accessibilityLabel: strings.moreActionsLabel,
+                    helpText: strings.moreActionsLabel,
+                    diameter: KenarChromeMetrics.toolbarButtonDiameter,
+                    symbolSize: KenarChromeMetrics.chromeIconSize,
+                    layoutDirection: store.uiLayoutDirection
+                ) {
+                    folderNativeMenuItems(
+                        for: store.selectedFolder,
+                        snapshot: snapshot,
+                        strings: strings
+                    )
                 }
             }
 
             Spacer(minLength: 8)
 
-            KenarGlassGroup(spacing: 8) {
-                KenarCircularGlassButton(
-                    systemImage: "gearshape",
-                    accessibilityLabel: strings.settingsLabel,
-                    helpText: "\(strings.settingsLabel) (⌘,)",
-                    diameter: KenarChromeMetrics.toolbarButtonDiameter,
-                    symbolSize: 13,
-                    isActive: store.isSettingsPresented
-                ) {
-                    store.isSettingsPresented.toggle()
-                }
-                .popover(isPresented: $store.isSettingsPresented, arrowEdge: .bottom) {
-                    SettingsPopoverView(store: store)
-                }
+            KenarCircularGlassButton(
+                systemImage: "gearshape",
+                accessibilityLabel: strings.settingsLabel,
+                helpText: "\(strings.settingsLabel) (⌘,)",
+                diameter: KenarChromeMetrics.toolbarButtonDiameter,
+                symbolSize: KenarChromeMetrics.chromeIconSize,
+                isActive: store.isSettingsPresented
+            ) {
+                store.isSettingsPresented.toggle()
+            }
+            .popover(isPresented: $store.isSettingsPresented, arrowEdge: .bottom) {
+                SettingsPopoverView(store: store)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .frame(height: KenarChromeMetrics.bottomToolbarHeight)
         .background {
             // Plain neutral track (never glass — avoids glass-on-glass).
             Capsule()
-                .fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.06))
+                .fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.055))
                 .overlay {
                     Capsule()
                         .strokeBorder(
-                            Color(nsColor: .separatorColor).opacity(contrast == .increased ? 0.65 : 0.25),
-                            lineWidth: contrast == .increased ? 1.25 : 0.5
+                            Color.primary.opacity(contrast == .increased ? 0.35 : 0.08),
+                            lineWidth: contrast == .increased ? 1.25 : 0.75
                         )
                 }
         }
         .padding(.horizontal, KenarChromeMetrics.bottomToolbarInset)
+    }
+
+    private func folderNativeMenuItems(
+        for folder: FolderSummary?,
+        snapshot: WorkspaceSnapshot,
+        strings: LocalizedStrings
+    ) -> [KenarNativeMenuItem] {
+        var items: [KenarNativeMenuItem] = [
+            .action(
+                title: strings.renameFolderLabel,
+                systemImage: "pencil",
+                isEnabled: folder != nil
+            ) {
+                if let folder {
+                    store.beginRenamingFolder(folder.id)
+                }
+            },
+            .action(
+                title: folder?.pinned == true ? strings.unpinLabel : strings.pinLabel,
+                systemImage: folder?.pinned == true ? "pin.slash" : "pin",
+                isEnabled: folder != nil
+            ) {
+                if let folder {
+                    withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                        store.toggleFolderPin(folder.id)
+                    }
+                }
+            },
+            .action(
+                title: strings.revealInFinderLabel,
+                systemImage: "folder",
+                isEnabled: folder != nil
+            ) {
+                if let folder {
+                    store.revealFolderInFinder(folder.id)
+                }
+            },
+            .separator,
+            .submenu(
+                title: strings.sortByLabel,
+                systemImage: "arrow.up.arrow.down",
+                items: [
+                    .action(
+                        title: strings.sortManualLabel,
+                        isChecked: snapshot.folderSortOrder == .manual
+                    ) {
+                        withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                            store.setFolderSortOrder(.manual)
+                        }
+                    },
+                    .action(
+                        title: strings.sortNameLabel,
+                        isChecked: snapshot.folderSortOrder == .name
+                    ) {
+                        withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                            store.setFolderSortOrder(.name)
+                        }
+                    },
+                    .action(
+                        title: strings.sortModifiedLabel,
+                        isChecked: snapshot.folderSortOrder == .modified
+                    ) {
+                        withAnimation(KenarMotion.tapTransition(reduceMotion: reduceMotion)) {
+                            store.setFolderSortOrder(.modified)
+                        }
+                    },
+                ]
+            ),
+        ]
+
+        if let folder {
+            items.append(.separator)
+            items.append(
+                .action(
+                    title: strings.deleteFolderLabel,
+                    systemImage: "trash",
+                    isDestructive: true
+                ) {
+                    store.requestDeleteFolder(folder.id)
+                }
+            )
+        }
+        return items
     }
 
     @ViewBuilder
@@ -403,12 +518,12 @@ public struct FolderListBodyCardView: View {
 
     @ViewBuilder
     private func deleteFolderConfirmationPopover(strings: LocalizedStrings) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(strings.deleteFolderConfirmTitle)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.kenar(size: 14, weight: .semibold))
 
             Text(strings.deleteFolderConfirmMessage)
-                .font(.system(size: 12))
+                .font(.kenar(size: 12.5, weight: .regular))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -429,8 +544,12 @@ public struct FolderListBodyCardView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(14)
-        .frame(width: 260)
+        .font(.kenar(size: 13, weight: .regular))
+        .padding(16)
+        .frame(width: 264)
+        .background {
+            KenarAppKitLayoutDirectionSync(layoutDirection: store.uiLayoutDirection)
+        }
         .environment(\.layoutDirection, store.uiLayoutDirection)
     }
 
