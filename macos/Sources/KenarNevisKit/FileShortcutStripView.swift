@@ -12,7 +12,7 @@ struct FileShortcutStripView: View {
     let maxImagePreviewHeight: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(shortcuts, id: \.id) { shortcut in
                 FileShortcutItemView(
                     store: store,
@@ -37,6 +37,7 @@ private struct FileShortcutItemView: View {
     @State private var resolution: FileBookmarkManager.Resolution?
     @State private var thumbnail: NSImage?
     @State private var fileIcon: NSImage?
+    @State private var isChipHovering = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
@@ -84,7 +85,7 @@ private struct FileShortcutItemView: View {
     ) -> some View {
         let aspectRatio = image.size.height > 0 ? (image.size.width / image.size.height) : 1.5
         let fittedHeight = min(maxImagePreviewHeight, max(48, availableWidth / max(0.35, aspectRatio)))
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
         Button {
             openShortcut()
@@ -96,7 +97,7 @@ private struct FileShortcutItemView: View {
                 .clipShape(shape)
                 .overlay {
                     shape.strokeBorder(
-                        Color(nsColor: .separatorColor).opacity(contrast == .increased ? 0.65 : 0.35),
+                        Color.primary.opacity(contrast == .increased ? 0.38 : 0.10),
                         lineWidth: contrast == .increased ? 1.25 : 0.75
                     )
                 }
@@ -126,13 +127,13 @@ private struct FileShortcutItemView: View {
                         .frame(width: 18, height: 18)
                 } else {
                     Image(systemName: shortcut.isImage ? "photo" : "doc")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 14, weight: .regular))
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 18, height: 18)
                 }
 
                 Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.kenar(size: 13, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -140,25 +141,34 @@ private struct FileShortcutItemView: View {
                 Spacer(minLength: 4)
 
                 Image(systemName: "arrow.up.forward.square")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(isChipHovering ? Color.primary : Color.secondary)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(minHeight: 32)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                shape.fill(Color.primary.opacity(contrast == .increased ? 0.10 : 0.055))
+                shape.fill(
+                    Color.primary.opacity(
+                        contrast == .increased
+                            ? 0.10
+                            : (isChipHovering ? 0.085 : 0.05)
+                    )
+                )
             }
             .overlay {
                 shape.strokeBorder(
-                    Color(nsColor: .separatorColor).opacity(contrast == .increased ? 0.65 : 0.35),
+                    Color.primary.opacity(contrast == .increased ? 0.35 : (isChipHovering ? 0.16 : 0.09)),
                     lineWidth: contrast == .increased ? 1.25 : 0.75
                 )
             }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            isChipHovering = hovering
+        }
         .accessibilityLabel("\(title), \(strings.openFileLabel)")
         .help(title)
     }
@@ -167,13 +177,13 @@ private struct FileShortcutItemView: View {
     private func missingFileChip(strings: LocalizedStrings) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Color.orange)
 
             Text(shortcut.displayName)
-                .font(.system(size: 12.5, weight: .regular))
+                .font(.kenar(size: 13, weight: .regular))
                 .foregroundStyle(.secondary)
                 .strikethrough()
                 .lineLimit(1)
@@ -182,24 +192,25 @@ private struct FileShortcutItemView: View {
             Spacer(minLength: 4)
 
             Text(strings.missingFileLabel)
-                .font(.system(size: 11, weight: .medium))
+                .font(.kenar(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 2)
                 .background {
-                    Capsule().fill(Color.secondary.opacity(0.14))
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.secondary.opacity(0.12))
                 }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(minHeight: 32)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            shape.fill(Color.secondary.opacity(contrast == .increased ? 0.14 : 0.08))
+            shape.fill(Color.secondary.opacity(contrast == .increased ? 0.14 : 0.07))
         }
         .overlay {
             shape.strokeBorder(
-                Color.secondary.opacity(contrast == .increased ? 0.65 : 0.35),
+                Color.secondary.opacity(contrast == .increased ? 0.55 : 0.28),
                 style: StrokeStyle(lineWidth: contrast == .increased ? 1.25 : 0.75, dash: [4, 3])
             )
         }

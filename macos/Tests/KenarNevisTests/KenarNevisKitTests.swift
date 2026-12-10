@@ -169,13 +169,19 @@ final class KenarNevisKitTests: XCTestCase {
 
     func testFontCascadeManagerAndHotkeyParser() {
         let families = FontCascadeManager.shared.availableFontFamilies()
-        XCTAssertTrue(families.contains("Vazirmatn"), "Bundled Vazirmatn must be registered")
+        XCTAssertTrue(families.contains("Dastkhat"), "Bundled Dastkhat must be registered")
+        XCTAssertTrue(families.contains("Dastkhat Mono"), "Bundled Dastkhat Mono must be registered")
+        XCTAssertTrue(families.contains("Vazirmatn"), "Bundled Vazirmatn must remain registered")
+        XCTAssertEqual(families.first, "Dastkhat", "Dastkhat must appear first in available font families")
         XCTAssertGreaterThan(families.count, 5, "Local macOS fonts must be discovered")
+
+        let uiFont = FontCascadeManager.shared.interfaceNSFont(size: 15.0, weight: .semibold)
+        XCTAssertEqual(uiFont.familyName, "Dastkhat", "Interface font must resolve to bundled Dastkhat")
 
         let font = FontCascadeManager.shared.cascadedFont(
             pairing: FontPairing(
-                persianFamily: "Vazirmatn",
-                latinFamily: "SF Pro Text",
+                persianFamily: "Dastkhat",
+                latinFamily: "Dastkhat",
                 fontSize: 15.0,
                 lineSpacing: 4.0,
                 writingDirection: .auto

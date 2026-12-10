@@ -121,6 +121,8 @@ public final class AppCoordinator: NSObject, NSApplicationDelegate {
         ).displayLabel
 
         let menu = NSMenu()
+        menu.userInterfaceLayoutDirection =
+            store.snapshot.settings.uiLocale == .fa ? .rightToLeft : .leftToRight
 
         let visibilityTitle = store.isSidebarVisible
             ? strings.menuHideSidebar

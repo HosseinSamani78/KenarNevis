@@ -4,6 +4,9 @@ import KenarNevisCoreBindings
 
 public struct SettingsPopoverView: View {
     @ObservedObject var store: WorkspaceStore
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private static let controlColumnWidth: CGFloat = 172
 
     public init(store: WorkspaceStore) {
         self.store = store
@@ -13,14 +16,23 @@ public struct SettingsPopoverView: View {
         let settings = store.snapshot.settings
         let strings = store.snapshot.strings
         let fontFamilies = FontCascadeManager.shared.availableFontFamilies()
+        let formattedFontSize = formatNumerals(
+            text: String(format: "%.1f", settings.fontPairing.fontSize),
+            kind: settings.numeralKind
+        )
+        let formattedLineSpacing = formatNumerals(
+            text: String(format: "%.1f", settings.fontPairing.lineSpacing),
+            kind: settings.numeralKind
+        )
 
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(strings.settingsLabel)
-                .font(.system(size: KenarTypographyMetrics.settingsHeadingFontSize, weight: .semibold))
+                .font(.kenar(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
 
-            // Screen Edge & OpenBar
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
+            // 1. Screen Edge, OpenBar & Shortcut
+            sectionCard {
+                settingsRow(label: strings.settingsEdgeLabel) {
                     Picker(
                         strings.settingsEdgeLabel,
                         selection: Binding(
@@ -31,32 +43,12 @@ public struct SettingsPopoverView: View {
                         Text(strings.settingsEdgeRight).tag(EdgeSide.right)
                         Text(strings.settingsEdgeLeft).tag(EdgeSide.left)
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
+                    .frame(width: Self.controlColumnWidth, alignment: .trailing)
+                }
 
-                    Toggle(
-                        strings.settingsOpenBarLabel,
-                        isOn: Binding(
-                            get: { settings.showOpenBar },
-                            set: { flag in store.updateSettings { $0.showOpenBar = flag } }
-                        )
-                    )
-
-                    Toggle(
-                        strings.settingsEdgeHoverRevealLabel,
-                        isOn: Binding(
-                            get: { settings.edgeHoverReveal },
-                            set: { flag in store.updateSettings { $0.edgeHoverReveal = flag } }
-                        )
-                    )
-
-                    Toggle(
-                        strings.keepOpenLabel,
-                        isOn: Binding(
-                            get: { settings.keepSidebarOpen },
-                            set: { flag in store.updateSettings { $0.keepSidebarOpen = flag } }
-                        )
-                    )
-
+                settingsRow(label: strings.settingsHotkeyLabel) {
                     Picker(
                         strings.settingsHotkeyLabel,
                         selection: Binding(
@@ -68,13 +60,41 @@ public struct SettingsPopoverView: View {
                             Text(preset.label).tag(preset.spec)
                         }
                     }
+                    .labelsHidden()
+                    .frame(width: Self.controlColumnWidth, alignment: .trailing)
                 }
-                .padding(4)
+
+                Divider()
+                    .opacity(0.5)
+
+                settingsToggleRow(
+                    label: strings.settingsOpenBarLabel,
+                    isOn: Binding(
+                        get: { settings.showOpenBar },
+                        set: { flag in store.updateSettings { $0.showOpenBar = flag } }
+                    )
+                )
+
+                settingsToggleRow(
+                    label: strings.settingsEdgeHoverRevealLabel,
+                    isOn: Binding(
+                        get: { settings.edgeHoverReveal },
+                        set: { flag in store.updateSettings { $0.edgeHoverReveal = flag } }
+                    )
+                )
+
+                settingsToggleRow(
+                    label: strings.keepOpenLabel,
+                    isOn: Binding(
+                        get: { settings.keepSidebarOpen },
+                        set: { flag in store.updateSettings { $0.keepSidebarOpen = flag } }
+                    )
+                )
             }
 
-            // Bilingual Language, Calendar, Numerals
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
+            // 2. Bilingual Language, Calendar & Numerals
+            sectionCard {
+                settingsRow(label: strings.settingsLanguageLabel) {
                     Picker(
                         strings.settingsLanguageLabel,
                         selection: Binding(
@@ -82,11 +102,15 @@ public struct SettingsPopoverView: View {
                             set: { loc in store.setInterfaceLocale(loc) }
                         )
                     ) {
-                        Text("فارسی (RTL)").tag(UiLocale.fa)
-                        Text("English (LTR)").tag(UiLocale.en)
+                        Text("فارسی").tag(UiLocale.fa)
+                        Text("English").tag(UiLocale.en)
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
+                    .frame(width: Self.controlColumnWidth, alignment: .trailing)
+                }
 
+                settingsRow(label: strings.settingsCalendarLabel) {
                     Picker(
                         strings.settingsCalendarLabel,
                         selection: Binding(
@@ -94,10 +118,14 @@ public struct SettingsPopoverView: View {
                             set: { cal in store.updateSettings { $0.calendarKind = cal } }
                         )
                     ) {
-                        Text("شمسی / Jalali").tag(CalendarKind.jalali)
-                        Text("میلادی / Gregorian").tag(CalendarKind.gregorian)
+                        Text("شمسی · Jalali").tag(CalendarKind.jalali)
+                        Text("میلادی · Gregorian").tag(CalendarKind.gregorian)
                     }
+                    .labelsHidden()
+                    .frame(width: Self.controlColumnWidth, alignment: .trailing)
+                }
 
+                settingsRow(label: strings.settingsNumeralsLabel) {
                     Picker(
                         strings.settingsNumeralsLabel,
                         selection: Binding(
@@ -108,13 +136,14 @@ public struct SettingsPopoverView: View {
                         Text("۱۲۳ (فارسی)").tag(NumeralKind.persian)
                         Text("123 (Latin)").tag(NumeralKind.latin)
                     }
+                    .labelsHidden()
+                    .frame(width: Self.controlColumnWidth, alignment: .trailing)
                 }
-                .padding(4)
             }
 
-            // Persian + Latin Local FontPairing
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
+            // 3. Typography (FontPairing)
+            sectionCard {
+                settingsRow(label: strings.settingsPersianFontLabel) {
                     Picker(
                         strings.settingsPersianFontLabel,
                         selection: Binding(
@@ -128,7 +157,11 @@ public struct SettingsPopoverView: View {
                             Text(fam).tag(fam)
                         }
                     }
+                    .labelsHidden()
+                    .frame(width: Self.controlColumnWidth, alignment: .trailing)
+                }
 
+                settingsRow(label: strings.settingsLatinFontLabel) {
                     Picker(
                         strings.settingsLatinFontLabel,
                         selection: Binding(
@@ -142,66 +175,150 @@ public struct SettingsPopoverView: View {
                             Text(fam).tag(fam)
                         }
                     }
-
-                    HStack {
-                        Text(strings.settingsFontSizeLabel)
-                            .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
-                        Slider(
-                            value: Binding(
-                                get: { Double(settings.fontPairing.fontSize) },
-                                set: { v in
-                                    store.updateSettings { $0.fontPairing.fontSize = Float(v) }
-                                }
-                            ),
-                            in: 11...22,
-                            step: 0.5
-                        )
-                    }
-
-                    HStack {
-                        Text(strings.settingsLineSpacingLabel)
-                            .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
-                        Slider(
-                            value: Binding(
-                                get: { Double(settings.fontPairing.lineSpacing) },
-                                set: { v in
-                                    store.updateSettings { $0.fontPairing.lineSpacing = Float(v) }
-                                }
-                            ),
-                            in: 0...14,
-                            step: 0.5
-                        )
-                    }
+                    .labelsHidden()
+                    .frame(width: Self.controlColumnWidth, alignment: .trailing)
                 }
-                .padding(4)
+
+                Divider()
+                    .opacity(0.5)
+
+                sliderRow(
+                    label: strings.settingsFontSizeLabel,
+                    valueLabel: "\(formattedFontSize) pt",
+                    value: Binding(
+                        get: { Double(settings.fontPairing.fontSize) },
+                        set: { v in
+                            store.updateSettings { $0.fontPairing.fontSize = Float(v) }
+                        }
+                    ),
+                    range: 11...22
+                )
+
+                sliderRow(
+                    label: strings.settingsLineSpacingLabel,
+                    valueLabel: "\(formattedLineSpacing) pt",
+                    value: Binding(
+                        get: { Double(settings.fontPairing.lineSpacing) },
+                        set: { v in
+                            store.updateSettings { $0.fontPairing.lineSpacing = Float(v) }
+                        }
+                    ),
+                    range: 0...14
+                )
             }
 
-            // Vault Folder Picker
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
+            // 4. Vault Directory
+            sectionCard {
+                HStack(spacing: 8) {
                     Text(strings.settingsVaultLabel)
-                        .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize, weight: .medium))
-                    Text(settings.vaultPath)
-                        .font(.system(size: KenarTypographyMetrics.settingsCaptionFontSize, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .font(.kenar(size: KenarTypographyMetrics.settingsBodyFontSize, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Button(strings.chooseLabel) {
+                        chooseVaultDirectory()
+                    }
+                    .controlSize(.small)
+                    Button(strings.finderLabel) {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: settings.vaultPath))
+                    }
+                    .controlSize(.small)
                 }
-                Spacer()
-                Button("Choose…") {
-                    chooseVaultDirectory()
-                }
-                .controlSize(.small)
-                Button("Finder") {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: settings.vaultPath))
-                }
-                .controlSize(.small)
+
+                Text(settings.vaultPath)
+                    .font(.kenarMono(size: KenarTypographyMetrics.settingsCaptionFontSize, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .font(.system(size: KenarTypographyMetrics.settingsBodyFontSize))
-        .padding(14)
-        .frame(width: 340)
+        .font(.kenar(size: KenarTypographyMetrics.settingsBodyFontSize, weight: .regular))
+        .padding(16)
+        .frame(width: 364)
+        .background {
+            KenarAppKitLayoutDirectionSync(layoutDirection: store.uiLayoutDirection)
+        }
         .environment(\.layoutDirection, store.uiLayoutDirection)
+    }
+
+    @ViewBuilder
+    private func sectionCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        VStack(alignment: .leading, spacing: 8) {
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            shape.fill(Color.primary.opacity(contrast == .increased ? 0.08 : 0.04))
+        }
+        .overlay {
+            shape.strokeBorder(
+                Color.primary.opacity(contrast == .increased ? 0.28 : 0.08),
+                lineWidth: contrast == .increased ? 1.0 : 0.75
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func settingsRow<Control: View>(
+        label: String,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.kenar(size: KenarTypographyMetrics.settingsBodyFontSize, weight: .regular))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            control()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func settingsToggleRow(
+        label: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.kenar(size: KenarTypographyMetrics.settingsBodyFontSize, weight: .regular))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityLabel(label)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func sliderRow(
+        label: String,
+        valueLabel: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.kenar(size: KenarTypographyMetrics.settingsBodyFontSize, weight: .regular))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text(valueLabel)
+                    .font(.kenarMono(size: KenarTypographyMetrics.settingsCaptionFontSize, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: 0.5)
+                .controlSize(.small)
+        }
     }
 
     private func chooseVaultDirectory() {

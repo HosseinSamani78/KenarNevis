@@ -7,14 +7,16 @@ import KenarNevisCoreBindings
 /// stacked vertically with a 10pt gap directly below the Header Card (`docs/specs/edge-sidebar-shell.md` §5.1, §5.5, §5.6).
 public struct FolderView: View {
     @ObservedObject var store: WorkspaceStore
+    public let topChromeInset: CGFloat
     @State private var dropTargetBlockId: String?
     @State private var dropGapIndex: Int?
     @State private var backingScrollView: NSScrollView?
     @State private var autoScrollTimer: Timer?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(store: WorkspaceStore) {
+    public init(store: WorkspaceStore, topChromeInset: CGFloat = 0) {
         self.store = store
+        self.topChromeInset = topChromeInset
     }
 
     public var body: some View {
@@ -25,6 +27,7 @@ public struct FolderView: View {
         if blocks.isEmpty {
             EmptyFolderStateView(
                 store: store,
+                topChromeInset: topChromeInset,
                 onExternalDrop: { payload in
                     handleExternalDropOnStack(payload, atGapIndex: nil)
                 }
@@ -32,11 +35,22 @@ public struct FolderView: View {
         } else {
             GeometryReader { proxy in
                 let cardWidth = max(KenarChromeMetrics.minSidebarWidth, proxy.size.width)
-                let viewportFrame = proxy.frame(in: .named(EdgeSidebarCoordinateSpace.name))
+                let rawViewport = proxy.frame(in: .named(EdgeSidebarCoordinateSpace.name))
+                let viewportFrame = CGRect(
+                    x: rawViewport.minX,
+                    y: rawViewport.minY + topChromeInset,
+                    width: rawViewport.width,
+                    height: max(0, rawViewport.height - topChromeInset)
+                )
 
                 ScrollViewReader { scrollProxy in
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 0) {
+                            if topChromeInset > 0 {
+                                Color.clear
+                                    .frame(height: topChromeInset)
+                            }
+
                             dropGapRow(
                                 gapIndex: 0,
                                 isLeadingEdge: true,
@@ -103,6 +117,12 @@ public struct FolderView: View {
                             value: blocks.map { "\($0.id):\($0.orderIndex):\($0.pinned)" }
                         )
                     }
+                    .mask {
+                        scrollEdgeFadeMask(
+                            viewportHeight: proxy.size.height,
+                            topChromeInset: topChromeInset
+                        )
+                    }
                     .onChange(of: store.focusedBlockId) { _, newFocusedId in
                         guard store.activeCardDrag == nil, let targetId = newFocusedId else { return }
                         withAnimation(KenarMotion.briskControl(reduceMotion: reduceMotion)) {
@@ -132,6 +152,34 @@ public struct FolderView: View {
                 stopAutoScrollTimer()
             }
         }
+    }
+
+    @ViewBuilder
+    private func scrollEdgeFadeMask(
+        viewportHeight: CGFloat,
+        topChromeInset: CGFloat
+    ) -> some View {
+        let safeHeight = max(1.0, viewportHeight)
+        let topClearEnd = topChromeInset > 0
+            ? min(0.25, max(0.0, (topChromeInset - 38.0) / safeHeight))
+            : 0.0
+        let topOpaqueStart = topChromeInset > 0
+            ? min(0.35, max(topClearEnd + 0.01, (topChromeInset - 2.0) / safeHeight))
+            : 0.0
+        let bottomFadeHeight: CGFloat = 36.0
+        let bottomOpaqueEnd = max(topOpaqueStart, 1.0 - min(0.25, bottomFadeHeight / safeHeight))
+
+        LinearGradient(
+            stops: [
+                .init(color: topChromeInset > 0 ? .clear : .black, location: 0.0),
+                .init(color: topChromeInset > 0 ? .clear : .black, location: topClearEnd),
+                .init(color: .black, location: topOpaqueStart),
+                .init(color: .black, location: bottomOpaqueEnd),
+                .init(color: .clear, location: 1.0),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     private func startAutoScrollTimer() {
@@ -255,9 +303,9 @@ private struct FolderDropGapView: View {
 
     var body: some View {
         let restingHeight: CGFloat = isLeadingEdge
-            ? 4
-            : (isTrailingArea ? 48 : KenarChromeMetrics.cardGap)
-        let activeHeight: CGFloat = isTrailingArea ? 56 : 38
+            ? 0
+            : (isTrailingArea ? 56 : KenarChromeMetrics.cardGap)
+        let activeHeight: CGFloat = isTrailingArea ? 56 : 36
 
         ZStack(alignment: isTrailingArea ? .top : .center) {
             Color.clear
@@ -268,23 +316,23 @@ private struct FolderDropGapView: View {
                 )
 
             if isTargeted {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.accentColor.opacity(0.10))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: 1.5)
                     }
                     .overlay {
                         HStack(spacing: 6) {
                             Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 13, weight: .medium))
                             Text(dropLabel)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.kenar(size: 12.5, weight: .medium))
                         }
                         .foregroundStyle(Color.accentColor)
                     }
                     .frame(height: 28)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 4)
                     .padding(.horizontal, 2)
                     .transition(.opacity)
             }
@@ -419,58 +467,120 @@ private struct FolderCardDropDelegate: DropDelegate {
 
 private struct EmptyFolderStateView: View {
     @ObservedObject var store: WorkspaceStore
+    let topChromeInset: CGFloat
     let onExternalDrop: (ExternalDropPayload) -> Void
 
     @State private var isDropTargeted = false
+    @State private var isButtonHovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let strings = store.snapshot.strings
         let isSearching = !store.snapshot.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty
-        let shape = RoundedRectangle(cornerRadius: KenarChromeMetrics.noteCardCornerRadius, style: .continuous)
+        let buttonShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: isDropTargeted ? "tray.and.arrow.down" : (isSearching ? "magnifyingglass" : "note.text"))
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : Color.secondary)
-
-            Text(isDropTargeted ? strings.dropHereLabel : (isSearching ? strings.emptySearchTitle : strings.emptyFolderTitle))
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary.opacity(0.85))
-
-            if !isSearching && !isDropTargeted {
-                Text(strings.emptyFolderHint)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-
-                Button {
-                    if let createdId = store.createBlock() {
-                        store.requestEditorFocus(for: createdId)
+        VStack(alignment: .leading, spacing: 0) {
+            if topChromeInset > 0 {
+                Color.clear
+                    .frame(height: topChromeInset)
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                if isDropTargeted {
+                    HStack(spacing: 8) {
+                        Image(systemName: "tray.and.arrow.down")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                        Text(strings.dropHereLabel)
+                            .font(.kenar(size: 14, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
                     }
-                } label: {
-                    Label(strings.newBlockLabel, systemImage: "plus")
-                        .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                } else if isSearching {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(strings.emptySearchTitle)
+                            .font(.kenar(size: 13.5, weight: .regular))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(strings.emptyFolderTitle)
+                            .font(.kenar(size: 14.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+
+                        Text(strings.emptyFolderHint)
+                            .font(.kenar(size: 12.5, weight: .regular))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button {
+                        if let createdId = store.createBlock() {
+                            store.requestEditorFocus(for: createdId)
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(strings.newBlockLabel)
+                                .font(.kenar(size: 13.5, weight: .medium))
+                            Spacer(minLength: 8)
+                            KenarKeycapView("⌘N")
+                        }
+                        .foregroundStyle(colorScheme == .dark ? Color.primary : Color.primary)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .frame(height: 36)
+                        .frame(maxWidth: .infinity)
+                        .background {
+                            buttonShape.fill(
+                                Color.primary.opacity(
+                                    isButtonHovering
+                                        ? (colorScheme == .dark ? 0.14 : 0.09)
+                                        : (colorScheme == .dark ? 0.08 : 0.05)
+                                )
+                            )
+                        }
+                        .overlay {
+                            buttonShape.strokeBorder(
+                                Color.primary.opacity(
+                                    contrast == .increased
+                                        ? 0.40
+                                        : (isButtonHovering ? 0.18 : 0.11)
+                                ),
+                                lineWidth: contrast == .increased ? 1.25 : 0.75
+                            )
+                        }
+                        .contentShape(buttonShape)
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.14)) {
+                            isButtonHovering = hovering
+                        }
+                    }
+                    .accessibilityLabel(strings.newBlockLabel)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
-            Spacer()
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .kenarContentCardSurface(
+                cornerRadius: KenarChromeMetrics.noteCardCornerRadius,
+                tint: .none,
+                isSelected: false,
+                isEditing: false,
+                isDropTarget: isDropTargeted
+            )
+
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
-        .background {
-            if isDropTargeted {
-                shape.fill(Color.accentColor.opacity(0.08))
-            }
-        }
-        .overlay {
-            if isDropTargeted {
-                shape.strokeBorder(Color.accentColor, lineWidth: 2)
-            }
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(.rect)
         .animation(KenarMotion.dropGap(reduceMotion: reduceMotion), value: isDropTargeted)
         .onDrop(

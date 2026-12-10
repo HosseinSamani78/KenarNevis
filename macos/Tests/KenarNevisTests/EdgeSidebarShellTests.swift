@@ -92,6 +92,19 @@ final class EdgeSidebarShellTests: XCTestCase {
             "Menu bar extra must retain Pin toggle when sidebar is visible"
         )
         XCTAssertEqual(checkedPinItem.state, .on, "Pin item must be checked when keepSidebarOpen is true")
+        XCTAssertEqual(
+            visiblePinnedMenu.userInterfaceLayoutDirection,
+            .leftToRight,
+            "Status menu must be LTR under English locale"
+        )
+
+        store.setInterfaceLocale(.fa)
+        let persianMenu = coordinator.buildStatusMenu(for: store)
+        XCTAssertEqual(
+            persianMenu.userInterfaceLayoutDirection,
+            .rightToLeft,
+            "Status menu must be RTL under Persian locale"
+        )
     }
 
     func testPanelMotionParametersAndInterruptibleSpringPhysics() {
@@ -146,7 +159,7 @@ final class EdgeSidebarShellTests: XCTestCase {
     func testSharedSurfacePrimitivesRespectAccessibilityAndChromeMetrics() {
         XCTAssertEqual(KenarChromeMetrics.outerInset, 8)
         XCTAssertEqual(KenarChromeMetrics.headerHeight, 52)
-        XCTAssertEqual(KenarChromeMetrics.cardGap, 10)
+        XCTAssertEqual(KenarChromeMetrics.cardGap, 8)
         XCTAssertEqual(KenarChromeMetrics.headerButtonDiameter, 32)
         XCTAssertGreaterThanOrEqual(KenarChromeMetrics.minimumHitTarget, 28)
 

@@ -961,7 +961,7 @@ public enum DualModeMarkdownStyler {
                 lineBaseFont = monoFont
                 lineBaseColor = NSColor.labelColor.withAlphaComponent(0.92)
                 blockMeta = RenderedBlockMetaBox(.codeFenceBody)
-                extraLineAttrs[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.35)
+                extraLineAttrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(isDarkMode ? 0.09 : 0.05)
 
             case .heading(let level):
                 let lvl = Int(level)
@@ -1097,6 +1097,7 @@ public enum DualModeMarkdownStyler {
                 boldItalicFont: isTitleLine ? titleFont : boldItalicFont,
                 monoFont: monoFont,
                 highlightColor: highlightColor,
+                isDarkMode: isDarkMode,
                 paragraph: paragraph,
                 blockMeta: blockMeta,
                 extraLineAttrs: extraLineAttrs
@@ -1136,6 +1137,7 @@ public enum DualModeMarkdownStyler {
         boldItalicFont: NSFont,
         monoFont: NSFont,
         highlightColor: NSColor,
+        isDarkMode: Bool,
         paragraph: NSParagraphStyle,
         blockMeta: RenderedBlockMetaBox,
         extraLineAttrs: [NSAttributedString.Key: Any]
@@ -1275,11 +1277,11 @@ public enum DualModeMarkdownStyler {
             case .italic:
                 for pos in start..<end { isItalicAt[pos] = true }
                 rendered.addAttribute(.kenarInlineItalic, value: true, range: targetRange)
-            case .code:
+                case .code:
                 rendered.addAttributes(
                     [
                         .font: monoFont,
-                        .backgroundColor: NSColor.quaternaryLabelColor.withAlphaComponent(0.45),
+                        .backgroundColor: NSColor.labelColor.withAlphaComponent(isDarkMode ? 0.12 : 0.07),
                         .kenarInlineCode: true,
                     ],
                     range: targetRange
@@ -1326,6 +1328,8 @@ public enum DualModeMarkdownStyler {
         }
 
         // Apply composed bold / italic / bold+italic fonts without overriding inline code monospace.
+        // Avoid synthetic slant on Arabic/Persian script runs (rtl.md: Arabic/Persian has no italic).
+        let renderedNS = rendered.string as NSString
         var pos = 0
         while pos < rendered.length {
             let b = isBoldAt[pos]
@@ -1340,13 +1344,32 @@ public enum DualModeMarkdownStyler {
                 {
                     runEnd += 1
                 }
-                let chosenFont: NSFont = switch (b, it) {
-                case (true, true): boldItalicFont
-                case (true, false): boldFont
-                case (false, true): italicFont
+                let runRange = NSRange(location: pos, length: runEnd - pos)
+                let runText = renderedNS.substring(with: runRange)
+                let hasArabicOrPersian = runText.unicodeScalars.contains { scalar in
+                    let v = scalar.value
+                    return (0x0600...0x06FF).contains(v)
+                        || (0x0750...0x077F).contains(v)
+                        || (0x08A0...0x08FF).contains(v)
+                        || (0xFB50...0xFDFF).contains(v)
+                        || (0xFE70...0xFEFF).contains(v)
+                }
+                let chosenFont: NSFont = switch (b, it, hasArabicOrPersian) {
+                case (true, true, false): boldItalicFont
+                case (true, true, true): boldFont
+                case (true, false, _): boldFont
+                case (false, true, false): italicFont
+                case (false, true, true): baseFont
                 default: baseFont
                 }
-                rendered.addAttribute(.font, value: chosenFont, range: NSRange(location: pos, length: runEnd - pos))
+                rendered.addAttribute(.font, value: chosenFont, range: runRange)
+                if !b && it && hasArabicOrPersian {
+                    rendered.addAttribute(
+                        .foregroundColor,
+                        value: baseColor.withAlphaComponent(0.78),
+                        range: runRange
+                    )
+                }
                 pos = runEnd
             } else {
                 pos += 1
@@ -1451,7 +1474,7 @@ public enum DualModeMarkdownStyler {
                     [
                         .font: monoFont,
                         .foregroundColor: NSColor.labelColor.withAlphaComponent(0.92),
-                        .backgroundColor: NSColor.quaternaryLabelColor.withAlphaComponent(0.35),
+                        .backgroundColor: NSColor.labelColor.withAlphaComponent(isDarkMode ? 0.09 : 0.05),
                     ],
                     range: lineRange
                 )
@@ -1525,7 +1548,7 @@ public enum DualModeMarkdownStyler {
                     styled.addAttributes(
                         [
                             .font: monoFont,
-                            .backgroundColor: NSColor.quaternaryLabelColor.withAlphaComponent(0.45),
+                            .backgroundColor: NSColor.labelColor.withAlphaComponent(isDarkMode ? 0.12 : 0.07),
                         ],
                         range: contentRange
                     )
@@ -1727,6 +1750,14 @@ public enum DualModeMarkdownStyler {
 
 // MARK: - SwiftUI Wrapper
 
+/// Corner excluded from the top line of `DualModeNSTextView` so the card's pin button
+/// never overlaps the note title in LTR, RTL, or mixed-locale notes.
+public enum PinExclusionCorner: Equatable, Sendable {
+    case none
+    case topLeft
+    case topRight
+}
+
 /// SwiftUI wrapper hosting `DualModeNSTextView` inside each `NoteBlockCardView`.
 public struct DualModeTextView: NSViewRepresentable {
     public let markdown: String
@@ -1741,6 +1772,7 @@ public struct DualModeTextView: NSViewRepresentable {
     public let isBlockFocused: Bool
     public let isOverflowing: Bool
     public let availableWidth: CGFloat
+    public let pinExclusionCorner: PinExclusionCorner
     public let shouldAcquireFirstResponder: Bool
     public let onIntrinsicHeightChanged: (CGFloat) -> Void
     public let onFocusAcquired: () -> Void
@@ -1763,6 +1795,7 @@ public struct DualModeTextView: NSViewRepresentable {
         isBlockFocused: Bool,
         isOverflowing: Bool = false,
         availableWidth: CGFloat = 260,
+        pinExclusionCorner: PinExclusionCorner = .none,
         shouldAcquireFirstResponder: Bool = false,
         onIntrinsicHeightChanged: @escaping (CGFloat) -> Void = { _ in },
         onFocusAcquired: @escaping () -> Void,
@@ -1784,6 +1817,7 @@ public struct DualModeTextView: NSViewRepresentable {
         self.isBlockFocused = isBlockFocused
         self.isOverflowing = isOverflowing
         self.availableWidth = availableWidth
+        self.pinExclusionCorner = pinExclusionCorner
         self.shouldAcquireFirstResponder = shouldAcquireFirstResponder
         self.onIntrinsicHeightChanged = onIntrinsicHeightChanged
         self.onFocusAcquired = onFocusAcquired
@@ -1799,13 +1833,20 @@ public struct DualModeTextView: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> NonCapturingScrollView {
-        let scrollView = NonCapturingScrollView()
+        let initialWidth = max(40, availableWidth)
+        let scrollView = NonCapturingScrollView(
+            frame: NSRect(x: 0, y: 0, width: initialWidth, height: NoteCardLayoutMetrics.minContentHeight)
+        )
         scrollView.drawsBackground = false
         scrollView.isInternalScrollEnabled = isBlockFocused && isOverflowing
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
 
-        let textView = DualModeNSTextView()
+        let textView = DualModeNSTextView(
+            frame: NSRect(x: 0, y: 0, width: initialWidth, height: NoteCardLayoutMetrics.minContentHeight)
+        )
+        // Lock in TextKit 1 layoutManager upfront before styling and geometry measurement.
+        _ = textView.layoutManager
         textView.delegate = context.coordinator
         textView.drawsBackground = false
         textView.isRichText = true
@@ -1818,11 +1859,13 @@ public struct DualModeTextView: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainerInset = NSSize(width: 0, height: 0)
-        textView.textContainer?.widthTracksTextView = true
+        // Manage container width explicitly so zero-frame initial layout never collapses usedRect to 0.
+        textView.textContainer?.widthTracksTextView = false
         textView.textContainer?.lineFragmentPadding = 0
-        textView.textContainer?.containerSize = NSSize(
-            width: max(40, availableWidth),
-            height: .greatestFiniteMagnitude
+        context.coordinator.syncTextContainerGeometry(
+            for: textView,
+            width: initialWidth,
+            pinCorner: pinExclusionCorner
         )
 
         textView.editMode = editMode
@@ -1847,8 +1890,9 @@ public struct DualModeTextView: NSViewRepresentable {
         context.coordinator.textView = textView
         context.coordinator.lastAppliedSignature = styleSignature
         context.coordinator.lastSerializedMarkdown = markdown
-        context.coordinator.lastMeasuredWidth = availableWidth
-        context.coordinator.reportIntrinsicHeight(for: textView, width: availableWidth, async: true)
+        context.coordinator.lastMeasuredWidth = initialWidth
+        context.coordinator.lastPinCorner = pinExclusionCorner
+        context.coordinator.reportIntrinsicHeight(for: textView, width: initialWidth, async: true)
         return scrollView
     }
 
@@ -1867,10 +1911,21 @@ public struct DualModeTextView: NSViewRepresentable {
         textView.onToggleChecklistLine = onToggleChecklistLine
         textView.onCardDragInitiated = onCardDragInitiated
 
+        let targetWidth = max(40, availableWidth)
         let signatureChanged = context.coordinator.lastAppliedSignature != styleSignature
         let externalMarkdownChanged = markdown != context.coordinator.lastSerializedMarkdown
-        let widthChanged = abs(context.coordinator.lastMeasuredWidth - availableWidth) > 0.5
+        let widthChanged = abs(context.coordinator.lastMeasuredWidth - targetWidth) > 0.5
+        let pinCornerChanged = context.coordinator.lastPinCorner != pinExclusionCorner
         let needsRestyle = signatureChanged || externalMarkdownChanged
+
+        if widthChanged || pinCornerChanged {
+            context.coordinator.syncTextContainerGeometry(
+                for: textView,
+                width: targetWidth,
+                pinCorner: pinExclusionCorner
+            )
+            context.coordinator.lastPinCorner = pinExclusionCorner
+        }
 
         // Avoid clobbering active IME/marked-text composition during Persian/CJK typing.
         if needsRestyle && !textView.hasMarkedText() {
@@ -1896,17 +1951,17 @@ public struct DualModeTextView: NSViewRepresentable {
             context.coordinator.lastSerializedMarkdown = markdown
         }
 
-        if needsRestyle || widthChanged {
-            context.coordinator.lastMeasuredWidth = availableWidth
-            context.coordinator.reportIntrinsicHeight(for: textView, width: availableWidth, async: true)
+        if needsRestyle || widthChanged || pinCornerChanged || context.coordinator.lastReportedHeight <= 0 {
+            context.coordinator.lastMeasuredWidth = targetWidth
+            context.coordinator.reportIntrinsicHeight(for: textView, width: targetWidth, async: true)
         }
 
         if shouldAcquireFirstResponder, let window = textView.window {
-            if window.firstResponder !== textView {
-                window.makeFirstResponder(textView)
-            }
             let consume = onEditorFocusConsumed
             DispatchQueue.main.async {
+                if window.firstResponder !== textView {
+                    window.makeFirstResponder(textView)
+                }
                 consume()
             }
         }
@@ -1925,9 +1980,40 @@ public struct DualModeTextView: NSViewRepresentable {
         var lastSerializedMarkdown = ""
         var lastMeasuredWidth: CGFloat = 0
         var lastReportedHeight: CGFloat = -1
+        var lastPinCorner: PinExclusionCorner = .none
 
         init(parent: DualModeTextView) {
             self.parent = parent
+        }
+
+        func syncTextContainerGeometry(
+            for textView: DualModeNSTextView,
+            width: CGFloat,
+            pinCorner: PinExclusionCorner
+        ) {
+            let targetWidth = max(40, width)
+            if abs(textView.frame.size.width - targetWidth) > 0.5 {
+                textView.frame.size.width = targetWidth
+            }
+            guard let textContainer = textView.textContainer else { return }
+            if abs(textContainer.containerSize.width - targetWidth) > 0.5 {
+                textContainer.containerSize = NSSize(
+                    width: targetWidth,
+                    height: .greatestFiniteMagnitude
+                )
+            }
+
+            let exW = min(NoteCardLayoutMetrics.pinExclusionWidth, targetWidth * 0.35)
+            let exH = NoteCardLayoutMetrics.pinExclusionHeight
+            let exclusionPaths: [NSBezierPath] = switch pinCorner {
+            case .none:
+                []
+            case .topRight:
+                [NSBezierPath(rect: NSRect(x: max(0, targetWidth - exW), y: 0, width: exW, height: exH))]
+            case .topLeft:
+                [NSBezierPath(rect: NSRect(x: 0, y: 0, width: exW, height: exH))]
+            }
+            textContainer.exclusionPaths = exclusionPaths
         }
 
         func reportIntrinsicHeight(for textView: DualModeNSTextView, width: CGFloat, async: Bool) {
@@ -1937,15 +2023,23 @@ public struct DualModeTextView: NSViewRepresentable {
                 return
             }
             let targetWidth = max(40, width)
-            if abs(textContainer.containerSize.width - targetWidth) > 0.5 {
-                textContainer.containerSize = NSSize(
-                    width: targetWidth,
-                    height: .greatestFiniteMagnitude
-                )
-            }
+            syncTextContainerGeometry(
+                for: textView,
+                width: targetWidth,
+                pinCorner: parent.pinExclusionCorner
+            )
             layoutManager.ensureLayout(for: textContainer)
             let usedRect = layoutManager.usedRect(for: textContainer)
-            let measured = ceil(usedRect.height + textView.textContainerInset.height * 2)
+            let baseFont = FontCascadeManager.shared.cascadedFont(
+                pairing: parent.globalPairing,
+                blockOverride: parent.blockOverride
+            )
+            let minSingleLine = ceil(baseFont.ascender - baseFont.descender + baseFont.leading)
+            let rawMeasured = max(minSingleLine, usedRect.height)
+            let measured = ceil(rawMeasured + textView.textContainerInset.height * 2 + 2)
+            if abs(textView.frame.size.height - measured) > 0.5 && !parent.isOverflowing {
+                textView.frame.size.height = measured
+            }
             guard abs(measured - lastReportedHeight) > 0.5 else { return }
             lastReportedHeight = measured
             let callback = parent.onIntrinsicHeightChanged

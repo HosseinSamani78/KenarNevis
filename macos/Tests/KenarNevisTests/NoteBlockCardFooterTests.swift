@@ -26,9 +26,9 @@ final class NoteBlockCardFooterTests: XCTestCase {
     func testCardFooterMetricsAndBottomFadePositioningAboveFooter() {
         XCTAssertEqual(
             NoteCardFooterMetrics.revealDuration(reduceMotion: false),
-            0.12,
+            0.14,
             accuracy: 0.001,
-            "Card footer must fade in over 120ms normally"
+            "Card footer must fade in over 140ms normally"
         )
         XCTAssertEqual(
             NoteCardFooterMetrics.revealDuration(reduceMotion: true),
@@ -38,9 +38,9 @@ final class NoteBlockCardFooterTests: XCTestCase {
         )
         XCTAssertEqual(
             NoteCardFooterMetrics.iconGlyphSize,
-            16,
+            14,
             accuracy: 0.01,
-            "Footer icon glyphs must be 16pt"
+            "Footer icon glyphs must be unified at 14pt"
         )
         XCTAssertGreaterThanOrEqual(
             NoteCardFooterMetrics.buttonHitTarget,
@@ -48,31 +48,30 @@ final class NoteBlockCardFooterTests: XCTestCase {
             "Every footer icon button must have at least a 28pt hit target"
         )
 
-        // When footer is hidden, bottom fade reaches the bottom edge (1.0).
+        // Because the footer lives in its own dedicated 32pt strip below the content container,
+        // the bottom fade always terminates cleanly at 1.0 (bottom edge of the content area)
+        // regardless of footer visibility — eliminating all text/footer overlap.
         let hiddenFade = NoteCardFooterMetrics.bottomFadeLocations(
-            contentHeight: 252,
+            contentHeight: 232,
             isFooterVisible: false
         )
-        XCTAssertEqual(hiddenFade.clearStart, 1.0, accuracy: 0.001, "Hidden footer must fade to the bottom edge")
+        XCTAssertEqual(hiddenFade.clearStart, 1.0, accuracy: 0.001, "Bottom fade must end at the content area bottom")
         XCTAssertLessThan(hiddenFade.opaqueEnd, 1.0, "Fade transition must start above the bottom edge")
 
-        // When footer is visible on a square-capped card (280pt outer -> 252pt inner height with 14pt padding),
-        // the 32pt outer footer overlaps the inner text area by 32 - 14 = 18pt.
         let visibleFade = NoteCardFooterMetrics.bottomFadeLocations(
-            contentHeight: 252,
+            contentHeight: 232,
             isFooterVisible: true
         )
-        let expectedFooterStart = 1.0 - ((NoteCardFooterMetrics.footerHeight - NoteCardLayoutMetrics.innerPadding) / 252.0)
         XCTAssertEqual(
             visibleFade.clearStart,
-            expectedFooterStart,
-            accuracy: 0.005,
-            "Bottom-edge alpha fade must sit immediately above the visible footer"
+            1.0,
+            accuracy: 0.001,
+            "Dedicated footer strip means content fade terminates cleanly at content bottom with zero overlap"
         )
         XCTAssertLessThan(
             visibleFade.opaqueEnd,
             visibleFade.clearStart,
-            "Fade transition must precede the footer boundary"
+            "Fade transition must precede the content bottom boundary"
         )
     }
 

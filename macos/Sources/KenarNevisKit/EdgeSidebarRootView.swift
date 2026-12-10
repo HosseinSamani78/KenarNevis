@@ -20,7 +20,7 @@ public struct EdgeSidebarHeaderCard: View {
     public let onToggleSearch: () -> Void
     public let onCreate: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var isBackHovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -46,16 +46,12 @@ public struct EdgeSidebarHeaderCard: View {
     }
 
     public var body: some View {
-        let titleColor: Color = (onBack != nil && colorScheme == .light)
-            ? Color.accentColor
-            : Color.primary
-
         HStack(spacing: 8) {
             if let onBack {
                 Button(action: onBack) {
                     Image(systemName: "chevron.backward")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(isBackChevronDropTargeted ? Color.accentColor : titleColor)
+                        .font(.system(size: KenarChromeMetrics.chromeIconSize, weight: .semibold))
+                        .foregroundStyle(isBackChevronDropTargeted ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
                         .frame(
                             width: KenarChromeMetrics.minimumHitTarget,
                             height: KenarChromeMetrics.minimumHitTarget
@@ -66,14 +62,22 @@ public struct EdgeSidebarHeaderCard: View {
                                     .fill(Color.accentColor.opacity(0.16))
                                     .overlay {
                                         Circle()
-                                            .strokeBorder(Color.accentColor, lineWidth: 1.75)
+                                            .strokeBorder(Color.accentColor, lineWidth: 1.5)
                                     }
+                            } else if isBackHovering {
+                                Circle()
+                                    .fill(Color.primary.opacity(0.08))
                             }
                         }
-                        .scaleEffect(isBackChevronDropTargeted ? 1.12 : 1.0)
+                        .scaleEffect(isBackChevronDropTargeted ? 1.08 : 1.0)
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.14)) {
+                        isBackHovering = hovering
+                    }
+                }
                 .background {
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -94,34 +98,31 @@ public struct EdgeSidebarHeaderCard: View {
 
             Text(title)
                 .id(title)
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(titleColor)
+                .font(.kenar(size: 16.5, weight: .semibold))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .transition(.opacity)
 
             Spacer(minLength: 8)
 
-            // Spec §3.1 & §6.1: two 32pt circular glass controls grouped in a GlassEffectContainer.
-            KenarGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    KenarCircularGlassButton(
-                        systemImage: Self.trailingButtonSymbols[0],
-                        accessibilityLabel: searchAccessibilityLabel,
-                        helpText: "\(searchAccessibilityLabel) (⌘F)",
-                        diameter: Self.buttonDiameter,
-                        isActive: isSearchVisible,
-                        action: onToggleSearch
-                    )
+            HStack(spacing: 8) {
+                KenarCircularGlassButton(
+                    systemImage: Self.trailingButtonSymbols[0],
+                    accessibilityLabel: searchAccessibilityLabel,
+                    helpText: "\(searchAccessibilityLabel) (⌘F)",
+                    diameter: Self.buttonDiameter,
+                    isActive: isSearchVisible,
+                    action: onToggleSearch
+                )
 
-                    KenarCircularGlassButton(
-                        systemImage: Self.trailingButtonSymbols[1],
-                        accessibilityLabel: createAccessibilityLabel,
-                        helpText: "\(createAccessibilityLabel) (⌘N)",
-                        diameter: Self.buttonDiameter,
-                        action: onCreate
-                    )
-                }
+                KenarCircularGlassButton(
+                    systemImage: Self.trailingButtonSymbols[1],
+                    accessibilityLabel: createAccessibilityLabel,
+                    helpText: "\(createAccessibilityLabel) (⌘N)",
+                    diameter: Self.buttonDiameter,
+                    action: onCreate
+                )
             }
         }
         .padding(.leading, onBack == nil ? 16 : 8)
@@ -152,7 +153,45 @@ public struct EdgeSidebarRootView: View {
             ? strings.appName
             : (store.currentFolder?.name ?? strings.appName)
 
-        ZStack {
+        let headerClearance = KenarChromeMetrics.headerHeight + KenarChromeMetrics.cardGap
+        let folderViewTopInset = headerClearance + ((!isFolderList && store.isSearchVisible) ? (36 + KenarChromeMetrics.cardGap) : 0)
+
+        ZStack(alignment: .top) {
+            ZStack {
+                switch store.activeScreen {
+                case .folderList:
+                    FolderListBodyCardView(
+                        store: store,
+                        searchBarView: store.isSearchVisible
+                            ? AnyView(searchBar(snapshot: snapshot, strings: strings, isStandalone: false))
+                            : nil
+                    )
+                    .padding(.top, headerClearance)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .move(edge: .leading),
+                                removal: .move(edge: .leading)
+                            )
+                    )
+
+                case .folderView:
+                    FolderView(store: store, topChromeInset: folderViewTopInset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .asymmetric(
+                                    insertion: .move(edge: .trailing),
+                                    removal: .move(edge: .trailing)
+                                )
+                        )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(KenarMotion.tapTransition(reduceMotion: reduceMotion), value: store.activeScreen)
+
             VStack(spacing: KenarChromeMetrics.cardGap) {
                 EdgeSidebarHeaderCard(
                     title: headerTitle,
@@ -201,40 +240,17 @@ public struct EdgeSidebarRootView: View {
                     SettingsPopoverView(store: store)
                 }
 
-                ZStack {
-                    switch store.activeScreen {
-                    case .folderList:
-                        FolderListBodyCardView(
-                            store: store,
-                            searchBarView: store.isSearchVisible
-                                ? AnyView(searchBar(snapshot: snapshot, strings: strings))
-                                : nil
-                        )
+                if !isFolderList && store.isSearchVisible {
+                    searchBar(snapshot: snapshot, strings: strings, isStandalone: true)
                         .transition(
                             reduceMotion
                                 ? .opacity
-                                : .asymmetric(
-                                    insertion: .move(edge: .leading),
-                                    removal: .move(edge: .leading)
-                                )
+                                : .opacity.combined(with: .move(edge: .top))
                         )
-
-                    case .folderView:
-                        folderViewBody(snapshot: snapshot, strings: strings)
-                            .transition(
-                                reduceMotion
-                                    ? .opacity
-                                    : .asymmetric(
-                                        insertion: .move(edge: .trailing),
-                                        removal: .move(edge: .trailing)
-                                    )
-                            )
-                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(KenarMotion.tapTransition(reduceMotion: reduceMotion), value: store.activeScreen)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.isSearchVisible)
+            .zIndex(10)
 
             if let toast = store.activeToast {
                 VStack {
@@ -289,6 +305,9 @@ public struct EdgeSidebarRootView: View {
         }
         .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.activeToast?.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            KenarAppKitLayoutDirectionSync(layoutDirection: store.uiLayoutDirection)
+        }
         .environment(\.layoutDirection, store.uiLayoutDirection)
         .onChange(of: store.isSearchFocusedRequested) { _, requested in
             if requested {
@@ -312,32 +331,13 @@ public struct EdgeSidebarRootView: View {
     }
 
     @ViewBuilder
-    private func folderViewBody(snapshot: WorkspaceSnapshot, strings: LocalizedStrings) -> some View {
-        VStack(spacing: 8) {
-            if store.isSearchVisible {
-                searchBar(snapshot: snapshot, strings: strings)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .opacity.combined(with: .move(edge: .top))
-                    )
-            }
-
-            FolderView(store: store)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(KenarMotion.briskControl(reduceMotion: reduceMotion), value: store.isSearchVisible)
-    }
-
-    @ViewBuilder
     private func workspaceToastBanner(
         toast: WorkspaceToast,
         strings: LocalizedStrings
     ) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Text(toast.message)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.kenar(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -349,26 +349,30 @@ public struct EdgeSidebarRootView: View {
                     }
                 } label: {
                     Text(strings.undoLabel)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.kenar(size: 13, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 8)
                         .frame(minHeight: KenarChromeMetrics.minimumHitTarget)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(strings.undoLabel)
             }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, toast.canUndo ? 8 : 14)
+        .padding(.leading, 16)
+        .padding(.trailing, toast.canUndo ? 8 : 16)
         .frame(minHeight: 36)
         .kenarChromeSurface(in: Capsule())
     }
 
     @ViewBuilder
-    private func searchBar(snapshot: WorkspaceSnapshot, strings: LocalizedStrings) -> some View {
-        HStack(spacing: 6) {
+    private func searchBar(
+        snapshot: WorkspaceSnapshot,
+        strings: LocalizedStrings,
+        isStandalone: Bool
+    ) -> some View {
+        let fieldContent = HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
 
             TextField(
@@ -379,7 +383,7 @@ public struct EdgeSidebarRootView: View {
                 )
             )
             .textFieldStyle(.plain)
-            .font(.system(size: 12.5))
+            .font(.kenar(size: 13.5, weight: .regular))
             .focused($isSearchFieldFocused)
 
             if !snapshot.searchQuery.isEmpty {
@@ -389,7 +393,7 @@ public struct EdgeSidebarRootView: View {
                     isSearchFieldFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(.secondary)
                         .frame(
                             width: KenarChromeMetrics.minimumHitTarget,
@@ -404,18 +408,26 @@ public struct EdgeSidebarRootView: View {
         }
         .padding(.leading, 12)
         .padding(.trailing, 4)
-        .frame(minHeight: 32)
-        .background {
-            Capsule()
-                .fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.06))
-                .overlay {
+        .frame(height: 36)
+
+        if isStandalone {
+            fieldContent
+                .frame(maxWidth: .infinity)
+                .kenarChromeSurface(in: Capsule())
+        } else {
+            fieldContent
+                .background {
                     Capsule()
-                        .strokeBorder(
-                            Color(nsColor: .separatorColor).opacity(contrast == .increased ? 0.7 : 0.35),
-                            lineWidth: contrast == .increased ? 1.25 : 0.75
-                        )
+                        .fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.065))
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(
+                                    Color.primary.opacity(contrast == .increased ? 0.38 : 0.10),
+                                    lineWidth: contrast == .increased ? 1.25 : 0.75
+                                )
+                        }
                 }
+                .padding(.horizontal, KenarChromeMetrics.bodyCardInnerInset)
         }
-        .padding(.horizontal, KenarChromeMetrics.bodyCardInnerInset)
     }
 }
